@@ -39,6 +39,17 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
       - name: Install image tools
         run: |
           sudo apt-get update
@@ -49,6 +60,11 @@ jobs:
           python3 -m unittest discover -s tests -v
           python3 scripts/rg28xx_image.py validate-tree
           bash -n scripts/build_rg28xx_port.sh
+
+      - name: Build and lint RG28XX Home
+        run: |
+          gradle -p launcher --no-daemon :app:assembleDebug :app:lintDebug
+          test -s launcher/app/build/outputs/apk/debug/app-debug.apk
 
       - name: Validate base-image inputs
         run: |
@@ -93,6 +109,7 @@ jobs:
           fi
           sudo scripts/build_rg28xx_port.sh \
             "${args[@]}" \
+            --launcher-apk launcher/app/build/outputs/apk/debug/app-debug.apk \
             work/andr36oid-base.img.gz \
             work/knulli-linux \
             "dist/${OUTPUT_NAME}.img.gz"
@@ -101,8 +118,10 @@ jobs:
       - name: Verify build products
         run: |
           (cd dist && sha256sum --check "${OUTPUT_NAME}.img.gz.sha256")
+          (cd dist && sha256sum --check "${OUTPUT_NAME}.stock-boot.img.sha256")
           python3 -m json.tool "dist/${OUTPUT_NAME}.manifest.json" >/dev/null
           test -s "dist/${OUTPUT_NAME}.img.gz"
+          test -s "dist/${OUTPUT_NAME}.stock-boot.img"
 
       - name: Upload flashable image
         uses: actions/upload-artifact@v4
@@ -112,6 +131,8 @@ jobs:
             dist/${{ env.OUTPUT_NAME }}.img.gz
             dist/${{ env.OUTPUT_NAME }}.img.gz.sha256
             dist/${{ env.OUTPUT_NAME }}.manifest.json
+            dist/${{ env.OUTPUT_NAME }}.stock-boot.img
+            dist/${{ env.OUTPUT_NAME }}.stock-boot.img.sha256
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
@@ -124,6 +145,8 @@ jobs:
             "dist/${OUTPUT_NAME}.img.gz"
             "dist/${OUTPUT_NAME}.img.gz.sha256"
             "dist/${OUTPUT_NAME}.manifest.json"
+            "dist/${OUTPUT_NAME}.stock-boot.img"
+            "dist/${OUTPUT_NAME}.stock-boot.img.sha256"
           )
 
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then

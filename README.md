@@ -26,6 +26,18 @@ not overwrite a known-working card.
   camera, and touchscreen features unavailable.
 - Adds RG28XX RetroArch mappings for the digital D-pad, face buttons, four
   shoulders, Menu, Start, and Select. R2 toggles fast-forward.
+- Installs **RG28XX Home**, a dark 640×480 D-pad-first launcher with smooth
+  focus animation, paging, quick actions and an integrated Recovery Center.
+- Adds opt-in RNDIS + ADB USB networking controlled from the launcher when
+  Magisk root is available. ADB-only mode remains the safe default.
+- Uses a custom retro-dark RG28XX boot splash that visually hands off to the
+  launcher instead of showing the KNULLI donor artwork.
+- Publishes the validated stock boot partition for Magisk patching and offline
+  recovery; the distributed image itself remains unrooted.
+- Applies a fully guarded H700 performance profile: balanced ZRAM/LMK/KSM,
+  microSD scheduling and trim, advertised CPU/GPU governors, low-cost graphics,
+  offline-service cleanup and untouched thermal shutdown protections. See
+  `PERFORMANCE.md`.
 
 The RG28XX has no built-in Wi-Fi or Bluetooth, no Hall/lid sensor, no
 touchscreen, and no analog sticks. The port does not pretend those devices are
@@ -45,6 +57,8 @@ You need:
   commit `57afa662009641d181f57241bcc480119b131530`.
 - Enough temporary space for a sparse 12.1 GB logical image and its compressed
   output.
+- Java 17, Gradle 8.10.2 and Android SDK 35 to build RG28XX Home. GitHub Actions
+  configures these automatically.
 
 Prepare the donor and run the builder:
 
@@ -52,7 +66,10 @@ Prepare the donor and run the builder:
 git clone --filter=blob:none https://github.com/knulli-cfw/knulli-linux.git
 git -C knulli-linux checkout 57afa662009641d181f57241bcc480119b131530
 
+gradle -p launcher --no-daemon :app:assembleDebug :app:lintDebug
+
 sudo scripts/build_rg28xx_port.sh \
+  --launcher-apk launcher/app/build/outputs/apk/debug/app-debug.apk \
   RG34XXSP-Andr36oid-Android11-v43-complete.img.gz \
   knulli-linux \
   RG28XX-Andr36oid-Android11-port-v1.img.gz
@@ -65,6 +82,8 @@ partition, and refuses to overwrite an existing output. It creates:
 - `RG28XX-Andr36oid-Android11-port-v1.img.gz`
 - `RG28XX-Andr36oid-Android11-port-v1.img.gz.sha256`
 - `RG28XX-Andr36oid-Android11-port-v1.manifest.json`
+- `RG28XX-Andr36oid-Android11-port-v1.stock-boot.img`
+- `RG28XX-Andr36oid-Android11-port-v1.stock-boot.img.sha256`
 
 The Android kernel is retained deliberately because it already includes the
 RG28XX panel driver plus Android Binder, ashmem, and SELinux support. To test
@@ -73,10 +92,11 @@ paths. That mode is not the recommended first boot path.
 
 ## Build with GitHub Actions
 
-The manual `Build RG28XX flashable image` workflow performs the same build on
-an Ubuntu GitHub-hosted runner and uploads the image, checksum, and manifest as
-a 14-day workflow artifact. It hardcodes the public V43 complete-image URL and
-its verified SHA-256, so no repository secrets are required.
+The manual `Build RG28XX flashable image` workflow builds and lints RG28XX Home,
+performs the complete image build on an Ubuntu GitHub-hosted runner, uploads a
+14-day workflow artifact, and creates or replaces the experimental prerelease.
+It hardcodes the public V43 complete-image URL and its verified SHA-256, so no
+repository secrets are required.
 
 1. Open **Actions → Build RG28XX flashable image → Run workflow**.
 2. Leave donor-kernel mode disabled for the recommended Android-kernel build.
@@ -118,6 +138,10 @@ recoverable by swapping cards.
 ## Controls
 
 - Menu: Android Home / Andr36oid function key.
+- RG28XX Home: D-pad moves, A launches, B returns, L1/R1 changes page, and
+  Start/Menu opens the controller-first quick panel.
+- Recovery Center: **Start/Menu → Recovery Center** for diagnostics, USB repair,
+  original-launcher fallback, reboot and shutdown. See `RECOVERY.md`.
 - Power: Android power/global-actions behavior.
 - RetroArch hotkey: hold Select, then use Start to quit, X for the menu,
   R1/L1 to save/load state, Up/Down to change slot, and R2 for fast-forward.
@@ -131,6 +155,8 @@ The two RetroArch profiles cover both observed input names:
 ## Repository layout
 
 - `devices/rg28xx/` — files overlaid onto the Android vendor partition.
+- `launcher/` — dependency-light native RG28XX Home Android application.
+- `assets/boot/` — source preview and 640×480 32-bit custom boot bitmap.
 - `configs/retroarch/` — RG28XX RetroArch autoconfiguration and defaults.
 - `scripts/rg28xx_image.py` — verified GPT, boot image, sunxi-package, FAT16,
   property, and VINTF tooling.
@@ -142,6 +168,9 @@ The two RetroArch profiles cover both observed input names:
   real-device acceptance checklist.
 - `CREDITS.md` — complete project lineage, contributor acknowledgements, and
   third-party ownership statement.
+- `MAGISK.md` and `RECOVERY.md` — opt-in root, stock-boot restoration and
+  controller recovery instructions.
+- `PERFORMANCE.md` — guarded H700, Mali-G31, 1 GiB RAM and microSD tuning.
 - `patches/` and older RG34XX-named scripts — upstream source history. Do not
   run the old in-place RG34XX card updaters against an RG28XX card.
 

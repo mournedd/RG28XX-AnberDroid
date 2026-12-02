@@ -514,7 +514,12 @@ def validate_bmp(
     return data
 
 
-def prepare_board(image_path: Path, donor_root: Path, use_donor_kernel: bool = False) -> dict[str, object]:
+def prepare_board(
+    image_path: Path,
+    donor_root: Path,
+    use_donor_kernel: bool = False,
+    bootlogo_path: Path | None = None,
+) -> dict[str, object]:
     paths = donor_paths(donor_root)
     boot0 = paths["boot0"].read_bytes()
     package_data = paths["boot_package"].read_bytes()
@@ -524,7 +529,8 @@ def prepare_board(image_path: Path, donor_root: Path, use_donor_kernel: bool = F
         raise PortError(f"RG28XX boot package must be {BOOT_PACKAGE_SIZE} bytes")
     package = SunxiPackage(package_data)
     dtb = package.rg28xx_dtb()
-    bootlogo = validate_bmp(paths["bootlogo"], 640, 480, 32)
+    selected_bootlogo = bootlogo_path if bootlogo_path is not None else paths["bootlogo"]
+    bootlogo = validate_bmp(selected_bootlogo, 640, 480, 32)
     battery = validate_bmp(paths["battery"], 250, 120, 32)
 
     donor_hashes = {
@@ -588,6 +594,7 @@ def prepare_board(image_path: Path, donor_root: Path, use_donor_kernel: bool = F
         "new_boot": base_boot.describe(),
         "donor_hashes": donor_hashes,
         "recognized_reference_hashes": recognized,
+        "bootlogo_source": selected_bootlogo.name,
         "preserved_android_env_partition": True,
     }
 
@@ -613,6 +620,8 @@ PROPERTY_SETS = {
         "ro.product.board": "rg28xx",
         "ro.vendor.rg28xx.port_revision": "1",
         "ro.sf.hwrotation": "270",
+        "persist.logd.size": "262144",
+        "ro.logd.size.stats": "65536",
     },
     "system": {
         "ro.product.system.brand": "Anbernic",
@@ -620,6 +629,35 @@ PROPERTY_SETS = {
         "ro.product.system.manufacturer": "Anbernic",
         "ro.product.system.model": "RG28XX",
         "ro.product.system.name": "rg28xx",
+        "ro.config.low_ram": "true",
+        "ro.config.nocheckin": "1",
+        "ro.config.max_starting_bg": "4",
+        "ro.radio.noril": "true",
+        "ro.surface_flinger.supports_background_blur": "0",
+        "persist.sys.sf.disable_blurs": "1",
+        "ro.surface_flinger.has_wide_color_display": "false",
+        "ro.surface_flinger.has_HDR_display": "false",
+        "debug.hwui.renderer": "opengl",
+        "debug.hwui.render_dirty_regions": "true",
+        "ro.hwui.render_dirty_regions": "true",
+        "ro.hwui.use_buffer_age": "true",
+        "ro.hwui.texture_cache_size": "24",
+        "ro.hwui.layer_cache_size": "16",
+        "ro.hwui.path_cache_size": "4",
+        "ro.hwui.gradient_cache_size": "1",
+        "ro.hwui.drop_shadow_cache_size": "2",
+        "ro.hwui.r_buffer_cache_size": "2",
+        "ro.lmk.use_minfree_levels": "true",
+        "ro.lmk.low": "1001",
+        "ro.lmk.medium": "800",
+        "ro.lmk.critical": "0",
+        "ro.lmk.critical_upgrade": "true",
+        "ro.lmk.upgrade_pressure": "100",
+        "ro.lmk.downgrade_pressure": "60",
+        "ro.lmk.kill_heaviest_task": "false",
+        "ro.lmk.kill_timeout_ms": "100",
+        "ro.sys.fw.bg_apps_limit": "8",
+        "ro.sys.fw.bservice_limit": "4",
     },
     "product": {
         "ro.product.product.brand": "Anbernic",
@@ -698,6 +736,14 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
         repo_root / "scripts/build_rg28xx_port.sh",
         repo_root / ".github/workflows/build-rg28xx-image.yml",
         repo_root / "CREDITS.md",
+        repo_root / "launcher/app/src/main/AndroidManifest.xml",
+        repo_root / "launcher/app/src/main/java/dev/mournedd/rg28xx/home/ConsoleHomeView.java",
+        repo_root / "assets/boot/rg28xx-anberdroid-bootlogo.bmp",
+        repo_root / "devices/rg28xx/vendor/bin/rg28xx-usb-network.sh",
+        repo_root / "devices/rg28xx/vendor/bin/rg28xx-recovery.sh",
+        repo_root / "devices/rg28xx/vendor/bin/rg28xx-performance.sh",
+        repo_root / "devices/rg28xx/vendor/bin/rg28xx-offline-profile.sh",
+        repo_root / "devices/rg28xx/vendor/bin/rg28xx-fstrim.sh",
     ]
     missing = [str(path.relative_to(repo_root)) for path in required if not path.is_file()]
     if missing:
@@ -745,6 +791,49 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
     missing_credits = [marker for marker in credit_markers if marker not in credits]
     if missing_credits:
         raise PortError(f"credits are missing required upstreams: {', '.join(missing_credits)}")
+
+    launcher_manifest = required[6].read_text(encoding="utf-8")
+    launcher_source = required[7].read_text(encoding="utf-8")
+    if "android.intent.category.HOME" not in launcher_manifest:
+        raise PortError("RG28XX Home does not declare the Android HOME category")
+    for marker in ("USB NETWORK", "RECOVERY CENTER", "KEYCODE_DPAD_CENTER"):
+        if marker not in launcher_source:
+            raise PortError(f"RG28XX Home is missing controller feature: {marker}")
+    validate_bmp(required[8], 640, 480, 32)
+
+    usb_script = required[9].read_text(encoding="utf-8")
+    recovery_script = required[10].read_text(encoding="utf-8")
+    if "rndis,adb" not in usb_script or "persist.sys.usb.config" not in usb_script:
+        raise PortError("RG28XX USB networking script is incomplete")
+    if any(marker not in recovery_script for marker in ("diagnostics", "fallback-home", "reset-usb")):
+        raise PortError("RG28XX recovery script is incomplete")
+
+    performance = required[11].read_text(encoding="utf-8")
+    performance_markers = (
+        "write_if()",
+        "comp_algorithm",
+        "lowmemorykiller/parameters/minfree",
+        "mmcblk*/queue",
+        "scaling_available_governors",
+        "/sys/class/devfreq/",
+        "/sys/class/thermal/thermal_zone*",
+    )
+    missing_performance = [marker for marker in performance_markers if marker not in performance]
+    if missing_performance:
+        raise PortError(
+            f"RG28XX guarded performance profile is incomplete: {', '.join(missing_performance)}"
+        )
+    forbidden_performance = ("touchboost", "trip_point", "cooling_device", "voltage")
+    found = [marker for marker in forbidden_performance if marker in performance.lower()]
+    if found:
+        raise PortError(f"RG28XX performance profile contains unsafe or irrelevant tuning: {', '.join(found)}")
+
+    offline = required[12].read_text(encoding="utf-8")
+    if any(marker not in offline for marker in ("window_animation_scale", "deviceidle disable", "logcat -G 256K")):
+        raise PortError("RG28XX offline Android profile is incomplete")
+    trim = required[13].read_text(encoding="utf-8")
+    if "604800" not in trim or "for mountpoint in /data /cache" not in trim:
+        raise PortError("RG28XX periodic fstrim guard is incomplete")
     return {"status": "PASS", "target": "Anbernic RG28XX", "files_checked": len(required)}
 
 
@@ -757,10 +846,49 @@ def command_inspect(args) -> dict[str, object]:
 
 
 def command_prepare(args) -> dict[str, object]:
-    result = prepare_board(args.image, args.donor_root, args.use_donor_kernel)
+    result = prepare_board(args.image, args.donor_root, args.use_donor_kernel, args.bootlogo)
     if args.manifest:
         args.manifest.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     return result
+
+
+def command_extract_boot(args) -> dict[str, object]:
+    if args.output.exists():
+        raise PortError(f"refusing to overwrite existing boot image: {args.output}")
+    with args.image.open("rb") as image:
+        verify_android_layout(image)
+        image.seek(BOOT_OFFSET)
+        boot_data = image.read(BOOT_SIZE)
+    if len(boot_data) != BOOT_SIZE:
+        raise PortError("image is truncated inside the Android boot partition")
+    boot = BootImage(boot_data)
+    args.output.write_bytes(boot_data)
+    return {
+        "output": str(args.output),
+        "bytes": len(boot_data),
+        "sha256": sha256_bytes(boot_data),
+        "boot": boot.describe(),
+    }
+
+
+def command_replace_boot(args) -> dict[str, object]:
+    patched = args.boot_image.read_bytes()
+    if len(patched) > BOOT_SIZE:
+        raise PortError(f"patched boot image exceeds the {BOOT_SIZE}-byte boot partition")
+    boot = BootImage(patched)
+    padded = patched + bytes(BOOT_SIZE - len(patched))
+    with args.image.open("r+b") as image:
+        verify_android_layout(image)
+        image.seek(BOOT_OFFSET)
+        image.write(padded)
+        image.flush()
+        os.fsync(image.fileno())
+    return {
+        "image": str(args.image),
+        "boot_image": str(args.boot_image),
+        "boot_sha256": sha256_bytes(padded),
+        "boot": boot.describe(),
+    }
 
 
 def command_finalize_manifest(args) -> dict[str, object]:
@@ -780,6 +908,16 @@ def command_finalize_manifest(args) -> dict[str, object]:
             "builder": "scripts/build_rg28xx_port.sh",
         }
     )
+    boot_image = getattr(args, "boot_image", None)
+    if boot_image is not None:
+        data.update(
+            {
+                "stock_boot_image": boot_image.name,
+                "stock_boot_bytes": boot_image.stat().st_size,
+                "stock_boot_sha256": sha256_file(boot_image),
+                "magisk_patchable_boot": True,
+            }
+        )
     args.manifest.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     return {
         "manifest": str(args.manifest),
@@ -802,11 +940,30 @@ def build_parser() -> argparse.ArgumentParser:
     prepare_parser.add_argument("--donor-root", required=True, type=Path)
     prepare_parser.add_argument("--manifest", type=Path)
     prepare_parser.add_argument(
+        "--bootlogo",
+        type=Path,
+        help="validated custom 640x480 32-bit BMP boot artwork",
+    )
+    prepare_parser.add_argument(
         "--use-donor-kernel",
         action="store_true",
         help="replace the Android-tuned kernel as well as the DTB (experimental)",
     )
     prepare_parser.set_defaults(handler=command_prepare)
+
+    extract_boot_parser = subparsers.add_parser(
+        "extract-boot", help="extract the validated Android boot partition for Magisk patching"
+    )
+    extract_boot_parser.add_argument("image", type=Path)
+    extract_boot_parser.add_argument("output", type=Path)
+    extract_boot_parser.set_defaults(handler=command_extract_boot)
+
+    replace_boot_parser = subparsers.add_parser(
+        "replace-boot", help="safely install a Magisk-patched or stock boot image into a raw image"
+    )
+    replace_boot_parser.add_argument("image", type=Path)
+    replace_boot_parser.add_argument("boot_image", type=Path)
+    replace_boot_parser.set_defaults(handler=command_replace_boot)
 
     manifest_parser = subparsers.add_parser(
         "finalize-manifest", help="add final image metadata to a board manifest"
@@ -815,6 +972,7 @@ def build_parser() -> argparse.ArgumentParser:
     manifest_parser.add_argument("--source-image", required=True, type=Path)
     manifest_parser.add_argument("--output-image", required=True, type=Path)
     manifest_parser.add_argument("--manifest", required=True, type=Path)
+    manifest_parser.add_argument("--boot-image", type=Path)
     manifest_parser.set_defaults(handler=command_finalize_manifest)
 
     inflate_parser = subparsers.add_parser("inflate-sparse", help="decompress an image while preserving zero holes")

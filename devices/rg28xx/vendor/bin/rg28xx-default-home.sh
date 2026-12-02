@@ -1,11 +1,11 @@
 #!/system/bin/sh
-marker=/data/local/tmp/rg28xx-home-v1.configured
-component=org.andr36oid.launcher/games.indiegesindel.sproutlauncher.MainActivity
+marker=/data/local/tmp/rg28xx-home-v2.configured
+component=dev.mournedd.rg28xx.home/.MainActivity
 say() { log -t RG28_HOME "$*"; }
 [ ! -f "$marker" ] || exit 0
 attempt=0
 while [ "$attempt" -lt 60 ]; do
-    path="$(cmd package path org.andr36oid.launcher 2>/dev/null)"
+    path="$(cmd package path dev.mournedd.rg28xx.home 2>/dev/null)"
     case "$path" in package:*) break;; esac
     attempt=$((attempt + 1))
     sleep 1

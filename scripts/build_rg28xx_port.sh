@@ -4,7 +4,7 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: sudo scripts/build_rg28xx_port.sh [--use-donor-kernel] BASE_IMAGE DONOR_ROOT OUTPUT.img.gz
+Usage: sudo scripts/build_rg28xx_port.sh --launcher-apk APK [--use-donor-kernel] BASE_IMAGE DONOR_ROOT OUTPUT.img.gz
 
 BASE_IMAGE may be a raw .img or gzip-compressed .img.gz using the Andr36oid
 eight-partition layout. DONOR_ROOT may be a KNULLI source checkout or a flat
@@ -15,10 +15,30 @@ EOF
 }
 
 USE_DONOR_KERNEL=0
-if [ "${1:-}" = "--use-donor-kernel" ]; then
-    USE_DONOR_KERNEL=1
-    shift
-fi
+LAUNCHER_APK=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --use-donor-kernel)
+            USE_DONOR_KERNEL=1
+            shift
+            ;;
+        --launcher-apk)
+            [ "$#" -ge 2 ] || { echo "ERROR: --launcher-apk requires a path" >&2; exit 2; }
+            LAUNCHER_APK="$(realpath "$2")"
+            shift 2
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            echo "ERROR: unknown option: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+        *) break ;;
+    esac
+done
 if [ "$#" -ne 3 ]; then
     usage >&2
     exit 2
@@ -31,6 +51,9 @@ DONOR_ROOT="$(realpath "$2")"
 OUTPUT="$(realpath -m "$3")"
 CHECKSUM_OUTPUT="${OUTPUT}.sha256"
 MANIFEST_OUTPUT="${OUTPUT%.img.gz}.manifest.json"
+BOOT_OUTPUT="${OUTPUT%.img.gz}.stock-boot.img"
+BOOT_CHECKSUM_OUTPUT="${BOOT_OUTPUT}.sha256"
+BOOTLOGO="$REPO_ROOT/assets/boot/rg28xx-anberdroid-bootlogo.bmp"
 
 if [ "$(id -u)" -ne 0 ]; then
     echo "ERROR: loop mounting ext4 partitions requires root; rerun with sudo." >&2
@@ -44,11 +67,19 @@ if [ ! -d "$DONOR_ROOT" ]; then
     echo "ERROR: donor root does not exist: $DONOR_ROOT" >&2
     exit 2
 fi
+if [ -z "$LAUNCHER_APK" ] || [ ! -f "$LAUNCHER_APK" ]; then
+    echo "ERROR: a built RG28XX Home APK is required via --launcher-apk" >&2
+    exit 2
+fi
+if [ ! -f "$BOOTLOGO" ]; then
+    echo "ERROR: custom RG28XX boot logo is missing: $BOOTLOGO" >&2
+    exit 2
+fi
 case "$OUTPUT" in
     *.img.gz) ;;
     *) echo "ERROR: output must end in .img.gz" >&2; exit 2 ;;
 esac
-for artifact in "$OUTPUT" "$CHECKSUM_OUTPUT" "$MANIFEST_OUTPUT"; do
+for artifact in "$OUTPUT" "$CHECKSUM_OUTPUT" "$MANIFEST_OUTPUT" "$BOOT_OUTPUT" "$BOOT_CHECKSUM_OUTPUT"; do
     if [ -e "$artifact" ]; then
         echo "ERROR: refusing to overwrite existing output: $artifact" >&2
         exit 2
@@ -79,6 +110,8 @@ MOUNTED_PRODUCT=0
 OUTPUT_CREATED=0
 MANIFEST_CREATED=0
 CHECKSUM_CREATED=0
+BOOT_CREATED=0
+BOOT_CHECKSUM_CREATED=0
 BUILD_COMPLETE=0
 
 cleanup() {
@@ -95,6 +128,8 @@ cleanup() {
         if [ "$CHECKSUM_CREATED" = 1 ]; then rm -f "$CHECKSUM_OUTPUT"; fi
         if [ "$MANIFEST_CREATED" = 1 ]; then rm -f "$MANIFEST_OUTPUT"; fi
         if [ "$OUTPUT_CREATED" = 1 ]; then rm -f "$OUTPUT"; fi
+        if [ "$BOOT_CHECKSUM_CREATED" = 1 ]; then rm -f "$BOOT_CHECKSUM_OUTPUT"; fi
+        if [ "$BOOT_CREATED" = 1 ]; then rm -f "$BOOT_OUTPUT"; fi
     fi
     rm -rf "$WORK"
 }
@@ -132,7 +167,7 @@ echo "[2/7] Inflating the base image as a sparse raw file"
 python3 "$SCRIPT_DIR/rg28xx_image.py" inflate-sparse "$BASE_IMAGE" "$RAW" >/dev/null
 
 echo "[3/7] Replacing RG28XX boot firmware, DTB, and boot artwork"
-PREPARE_ARGS=(prepare-board --image "$RAW" --donor-root "$DONOR_ROOT" --manifest "$BOARD_MANIFEST")
+PREPARE_ARGS=(prepare-board --image "$RAW" --donor-root "$DONOR_ROOT" --manifest "$BOARD_MANIFEST" --bootlogo "$BOOTLOGO")
 if [ "$USE_DONOR_KERNEL" = 1 ]; then PREPARE_ARGS+=(--use-donor-kernel); fi
 python3 "$SCRIPT_DIR/rg28xx_image.py" "${PREPARE_ARGS[@]}" >/dev/null
 
@@ -167,7 +202,7 @@ do
     fi
 done
 
-echo "[5/7] Applying the RG28XX Android hardware overlay"
+echo "[5/8] Applying the RG28XX Android hardware overlay"
 rm -f \
     "$VENDOR_ROOT/bin/rg34xx-boot-trim.sh" \
     "$VENDOR_ROOT/bin/rg34xx-default-home.sh" \
@@ -209,6 +244,15 @@ cp "$REPO_ROOT/configs/retroarch/retroarch.cfg" \
     "$REPO_ROOT/configs/retroarch/Anbernic_RG28XX_Controller.cfg" \
     "$VENDOR_ROOT/etc/rg28xx/retroarch/"
 
+mkdir -p "$PRODUCT_ROOT/app/RG28XXHome"
+cp "$LAUNCHER_APK" "$PRODUCT_ROOT/app/RG28XXHome/RG28XXHome.apk"
+chown 0:0 "$PRODUCT_ROOT/app/RG28XXHome" "$PRODUCT_ROOT/app/RG28XXHome/RG28XXHome.apk"
+chmod 0755 "$PRODUCT_ROOT/app/RG28XXHome"
+chmod 0644 "$PRODUCT_ROOT/app/RG28XXHome/RG28XXHome.apk"
+set_selinux u:object_r:system_file:s0 \
+    "$PRODUCT_ROOT/app/RG28XXHome" \
+    "$PRODUCT_ROOT/app/RG28XXHome/RG28XXHome.apk"
+
 python3 "$SCRIPT_DIR/rg28xx_image.py" patch-properties vendor "$VENDOR_ROOT/build.prop" >/dev/null
 python3 "$SCRIPT_DIR/rg28xx_image.py" patch-properties system "$SYSTEM_ROOT/build.prop" >/dev/null
 python3 "$SCRIPT_DIR/rg28xx_image.py" patch-properties product "$PRODUCT_ROOT/build.prop" >/dev/null
@@ -242,16 +286,28 @@ losetup -d "$LOOP_PRODUCT"; LOOP_PRODUCT=
 losetup -d "$LOOP_VENDOR"; LOOP_VENDOR=
 losetup -d "$LOOP_SYSTEM"; LOOP_SYSTEM=
 
-echo "[6/7] Compressing the flashable image"
+echo "[6/8] Extracting the stock boot image for Magisk and recovery"
+python3 "$SCRIPT_DIR/rg28xx_image.py" extract-boot "$RAW" "$BOOT_OUTPUT" >/dev/null
+BOOT_CREATED=1
+BOOT_OUTPUT_DIR="$(dirname "$BOOT_OUTPUT")"
+BOOT_OUTPUT_NAME="$(basename "$BOOT_OUTPUT")"
+(
+    cd "$BOOT_OUTPUT_DIR"
+    sha256sum "$BOOT_OUTPUT_NAME" > "${BOOT_OUTPUT_NAME}.sha256"
+)
+BOOT_CHECKSUM_CREATED=1
+
+echo "[7/8] Compressing the flashable image"
 gzip -n -9 -c "$RAW" > "$PARTIAL_OUTPUT"
 mv "$PARTIAL_OUTPUT" "$OUTPUT"
 OUTPUT_CREATED=1
 
-echo "[7/7] Writing checksum and board manifest"
+echo "[8/8] Writing checksum and board manifest"
 python3 "$SCRIPT_DIR/rg28xx_image.py" finalize-manifest \
     --board-manifest "$BOARD_MANIFEST" \
     --source-image "$BASE_IMAGE" \
     --output-image "$OUTPUT" \
+    --boot-image "$BOOT_OUTPUT" \
     --manifest "$MANIFEST_OUTPUT" >/dev/null
 MANIFEST_CREATED=1
 OUTPUT_DIR="$(dirname "$OUTPUT")"
@@ -266,3 +322,5 @@ BUILD_COMPLETE=1
 echo "Created: $OUTPUT"
 echo "Checksum: $CHECKSUM_OUTPUT"
 echo "Manifest: $MANIFEST_OUTPUT"
+echo "Stock boot: $BOOT_OUTPUT"
+echo "Stock boot checksum: $BOOT_CHECKSUM_OUTPUT"

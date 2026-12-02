@@ -1,0 +1,10 @@
+service rg28xx-usb-network-restore /system/bin/sh /vendor/bin/rg28xx-usb-network.sh restore
+    class late_start
+    disabled
+    oneshot
+    user root
+    group root system shell inet net_admin net_raw
+    seclabel u:r:shell:s0
+
+on property:sys.boot_completed=1
+    start rg28xx-usb-network-restore

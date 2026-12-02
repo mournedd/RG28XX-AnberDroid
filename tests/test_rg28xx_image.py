@@ -222,6 +222,7 @@ class LayoutAndPatchTests(unittest.TestCase):
             board = root / "board.json"
             source = root / "base.img.gz"
             output = root / "result.img.gz"
+            stock_boot = root / "result.stock-boot.img"
             final = root / "result.manifest.json"
             board.write_text(
                 json.dumps({"target": "Anbernic RG28XX", "image": "/tmp/transient.img"}),
@@ -229,6 +230,7 @@ class LayoutAndPatchTests(unittest.TestCase):
             )
             source.write_bytes(b"base")
             output.write_bytes(b"result-image")
+            stock_boot.write_bytes(b"stock-boot")
             args = type(
                 "Args",
                 (),
@@ -236,6 +238,7 @@ class LayoutAndPatchTests(unittest.TestCase):
                     "board_manifest": board,
                     "source_image": source,
                     "output_image": output,
+                    "boot_image": stock_boot,
                     "manifest": final,
                 },
             )()
@@ -245,6 +248,41 @@ class LayoutAndPatchTests(unittest.TestCase):
             self.assertEqual(data["source_image"], source.name)
             self.assertEqual(data["output_image"], output.name)
             self.assertEqual(data["output_sha256"], hashlib.sha256(b"result-image").hexdigest())
+            self.assertEqual(data["stock_boot_image"], stock_boot.name)
+            self.assertEqual(data["stock_boot_sha256"], hashlib.sha256(b"stock-boot").hexdigest())
+            self.assertTrue(data["magisk_patchable_boot"])
+
+    def test_extract_and_replace_boot_partition(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            image_path = root / "layout.img"
+            extracted = root / "stock-boot.img"
+            patched_path = root / "magisk-patched.img"
+            self.write_gpt(image_path)
+
+            original, _ = BootImageTests().make_boot_image()
+            original_partition = port.BootImage(original).build(port.BOOT_SIZE)
+            with image_path.open("r+b") as image:
+                image.seek(port.BOOT_OFFSET)
+                image.write(original_partition)
+
+            extract_args = type("Args", (), {"image": image_path, "output": extracted})()
+            port.command_extract_boot(extract_args)
+            self.assertEqual(extracted.read_bytes(), original_partition)
+
+            patched = port.BootImage(original)
+            patched.dtb = b"magisk-compatible-rg28xx-dtb"
+            patched_partition = patched.build(port.BOOT_SIZE)
+            patched_path.write_bytes(patched_partition)
+            replace_args = type(
+                "Args", (), {"image": image_path, "boot_image": patched_path}
+            )()
+            port.command_replace_boot(replace_args)
+            with image_path.open("rb") as image:
+                image.seek(port.BOOT_OFFSET)
+                installed = image.read(port.BOOT_SIZE)
+            self.assertEqual(installed, patched_partition)
+            self.assertEqual(port.BootImage(installed).dtb, patched.dtb)
 
     def test_repository_invariants(self) -> None:
         self.assertEqual(port.validate_tree(REPO_ROOT)["status"], "PASS")
@@ -255,6 +293,10 @@ class LayoutAndPatchTests(unittest.TestCase):
         )
         self.assertIn(
             '(cd dist && sha256sum --check "${OUTPUT_NAME}.img.gz.sha256")',
+            workflow,
+        )
+        self.assertIn(
+            '(cd dist && sha256sum --check "${OUTPUT_NAME}.stock-boot.img.sha256")',
             workflow,
         )
         self.assertNotIn(
@@ -272,6 +314,63 @@ class LayoutAndPatchTests(unittest.TestCase):
         self.assertIn('gh release upload "$RELEASE_TAG" "${assets[@]}"', workflow)
         self.assertIn("--clobber", workflow)
         self.assertIn("--prerelease", workflow)
+
+    def test_workflow_builds_launcher_and_publishes_recovery_assets(self) -> None:
+        workflow = (REPO_ROOT / ".github/workflows/build-rg28xx-image.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(":app:assembleDebug :app:lintDebug", workflow)
+        self.assertIn("--launcher-apk launcher/app/build/outputs/apk/debug/app-debug.apk", workflow)
+        self.assertIn('"dist/${OUTPUT_NAME}.stock-boot.img"', workflow)
+        self.assertIn('"dist/${OUTPUT_NAME}.stock-boot.img.sha256"', workflow)
+
+    def test_rg28xx_performance_profile_is_guarded_and_hardware_specific(self) -> None:
+        performance = (
+            REPO_ROOT / "devices/rg28xx/vendor/bin/rg28xx-performance.sh"
+        ).read_text(encoding="utf-8")
+        init = (
+            REPO_ROOT / "devices/rg28xx/vendor/etc/init/hw/init.sun50iw9p1.rc"
+        ).read_text(encoding="utf-8")
+        fstab = (
+            REPO_ROOT / "devices/rg28xx/vendor/etc/fstab.sun50iw9p1"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn('[ -e "$path" ] && [ -w "$path" ]', performance)
+        self.assertIn("choose_word", performance)
+        self.assertIn("zstd lz4 lzo-rle lzo", performance)
+        self.assertIn("402653184", performance)
+        self.assertIn("mq-deadline kyber none deadline noop", performance)
+        self.assertIn("/sys/devices/system/cpu/cpu3", performance)
+        self.assertIn("simple_ondemand schedutil performance", performance)
+        self.assertIn("if [ \"$hottest\" -ge 80000 ]", performance)
+        self.assertNotIn("trip_point", performance.lower())
+        self.assertNotIn("touchboost", performance.lower())
+        self.assertNotIn("randomize_va_space 0", init)
+        self.assertNotRegex(init, r"write /sys/(block|class|devices|kernel)")
+        self.assertNotRegex(init, r"write /proc/sys/(vm|kernel)")
+        self.assertIn("noatime,nodiratime", fstab)
+
+    def test_offline_profile_keeps_diagnostics_and_guards_packages(self) -> None:
+        offline = (
+            REPO_ROOT / "devices/rg28xx/vendor/bin/rg28xx-offline-profile.sh"
+        ).read_text(encoding="utf-8")
+        self.assertIn('cmd package path "$package"', offline)
+        self.assertIn("window_animation_scale 0.0", offline)
+        self.assertIn("app_standby_enabled 0", offline)
+        self.assertIn("dumpsys deviceidle disable", offline)
+        self.assertIn("logcat -G 256K", offline)
+        self.assertNotIn("ctl.stop logd", offline)
+        self.assertNotIn("com.android.phone", offline)
+
+    def test_performance_properties_target_low_ram_graphics_and_lmk(self) -> None:
+        system_properties = port.PROPERTY_SETS["system"]
+        self.assertEqual(system_properties["ro.config.low_ram"], "true")
+        self.assertEqual(
+            system_properties["ro.surface_flinger.supports_background_blur"], "0"
+        )
+        self.assertEqual(system_properties["debug.hwui.renderer"], "opengl")
+        self.assertEqual(system_properties["ro.lmk.use_minfree_levels"], "true")
+        self.assertEqual(system_properties["ro.sys.fw.bg_apps_limit"], "8")
 
 
 if __name__ == "__main__":

@@ -12,3 +12,6 @@ RG28XX-*.manifest.json
 *.zip
 __pycache__/
 *.pyc
+launcher/.gradle/
+launcher/**/build/
+.android/

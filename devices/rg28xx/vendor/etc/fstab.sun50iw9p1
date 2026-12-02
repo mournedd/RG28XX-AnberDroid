@@ -1,5 +1,5 @@
 # RG28XX direct microSD partitions; no donor AVB or A/B slots.
-/dev/block/mmcblk0p5 /system ext4 ro,barrier=1 wait,first_stage_mount
-/dev/block/mmcblk0p6 /vendor ext4 ro,barrier=1 wait,first_stage_mount
-/dev/block/mmcblk0p7 /product ext4 ro,barrier=1 wait,first_stage_mount
-/dev/block/mmcblk0p8 /data ext4 noatime,nosuid,nodev,barrier=1 wait,check
+/dev/block/mmcblk0p5 /system ext4 ro,noatime,nodiratime,barrier=1 wait,first_stage_mount
+/dev/block/mmcblk0p6 /vendor ext4 ro,noatime,nodiratime,barrier=1 wait,first_stage_mount
+/dev/block/mmcblk0p7 /product ext4 ro,noatime,nodiratime,barrier=1 wait,first_stage_mount
+/dev/block/mmcblk0p8 /data ext4 noatime,nodiratime,nosuid,nodev,barrier=1 wait,check

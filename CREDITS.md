@@ -82,8 +82,14 @@ that an upstream author developed, tested, supports, or endorses this port.
   including **TapiocaFox, Post-Mortem, Jetup13, official-wizard**, and the wider
   community — the launcher distributed by the upstream Android image.
 - **SproutLauncher / Andr36oid Launcher** and its upstream contributors — the
-  controller-oriented launcher retained by Andr36oid and selected by the
-  included first-boot setup.
+  controller-oriented upstream launcher retained in the image as an emergency
+  fallback and used as a behavioral reference for controller navigation.
+- **RG28XX Home** — original controller-first launcher code, Recovery Center,
+  dark interface and USB-network integration created for this repository with
+  OpenAI Codex assistance under the repository maintainer's direction.
+- **OpenAI image generation** — assisted with the original retro-dark RG28XX
+  boot artwork; the maintainer selected the direction and the repository build
+  converts it into the device-specific 32-bit bitmap.
 
 ## Android, kernel, and hardware platform projects
 
@@ -111,7 +117,8 @@ that an upstream author developed, tested, supports, or endorses this port.
 ## Build, verification, and hosting tools
 
 - **Git and GitHub**, including **GitHub Actions**, `actions/checkout`,
-  `actions/setup-python`, and `actions/upload-artifact` — source history,
+  `actions/setup-python`, `actions/setup-java`, `gradle/actions/setup-gradle`,
+  and `actions/upload-artifact` — source history,
   automation, and build-artifact delivery.
 - **Python**, **GNU coreutils**, **GNU gzip**, **curl**, **util-linux**, and
   **e2fsprogs** contributors — tooling used by the reproducible image builder,
