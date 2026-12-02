@@ -1,0 +1,268 @@
+#!/usr/bin/env bash
+# Build a flashable RG28XX Andr36oid image from an unmodified complete image.
+set -euo pipefail
+
+usage() {
+    cat <<'EOF'
+Usage: sudo scripts/build_rg28xx_port.sh [--use-donor-kernel] BASE_IMAGE DONOR_ROOT OUTPUT.img.gz
+
+BASE_IMAGE may be a raw .img or gzip-compressed .img.gz using the Andr36oid
+eight-partition layout. DONOR_ROOT may be a KNULLI source checkout or a flat
+directory containing boot0.img, boot_package.fex, bootlogo.bmp, and
+bat/battery.bmp. The Android-tuned kernel is preserved unless the experimental
+--use-donor-kernel switch is supplied.
+EOF
+}
+
+USE_DONOR_KERNEL=0
+if [ "${1:-}" = "--use-donor-kernel" ]; then
+    USE_DONOR_KERNEL=1
+    shift
+fi
+if [ "$#" -ne 3 ]; then
+    usage >&2
+    exit 2
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+BASE_IMAGE="$(realpath "$1")"
+DONOR_ROOT="$(realpath "$2")"
+OUTPUT="$(realpath -m "$3")"
+CHECKSUM_OUTPUT="${OUTPUT}.sha256"
+MANIFEST_OUTPUT="${OUTPUT%.img.gz}.manifest.json"
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "ERROR: loop mounting ext4 partitions requires root; rerun with sudo." >&2
+    exit 2
+fi
+if [ ! -f "$BASE_IMAGE" ]; then
+    echo "ERROR: base image does not exist: $BASE_IMAGE" >&2
+    exit 2
+fi
+if [ ! -d "$DONOR_ROOT" ]; then
+    echo "ERROR: donor root does not exist: $DONOR_ROOT" >&2
+    exit 2
+fi
+case "$OUTPUT" in
+    *.img.gz) ;;
+    *) echo "ERROR: output must end in .img.gz" >&2; exit 2 ;;
+esac
+for artifact in "$OUTPUT" "$CHECKSUM_OUTPUT" "$MANIFEST_OUTPUT"; do
+    if [ -e "$artifact" ]; then
+        echo "ERROR: refusing to overwrite existing output: $artifact" >&2
+        exit 2
+    fi
+done
+mkdir -p "$(dirname "$OUTPUT")"
+
+for tool in python3 gzip losetup mount umount e2fsck sha256sum cp find; do
+    command -v "$tool" >/dev/null || {
+        echo "ERROR: required tool is missing: $tool" >&2
+        exit 2
+    }
+done
+
+WORK="$(mktemp -d -t rg28xx-port.XXXXXXXX)"
+RAW="$WORK/rg28xx-port.img"
+BOARD_MANIFEST="$WORK/rg28xx-board-manifest.json"
+MNT_SYSTEM="$WORK/system"
+MNT_VENDOR="$WORK/vendor"
+MNT_PRODUCT="$WORK/product"
+PARTIAL_OUTPUT="${OUTPUT}.partial.$$"
+LOOP_SYSTEM=
+LOOP_VENDOR=
+LOOP_PRODUCT=
+MOUNTED_SYSTEM=0
+MOUNTED_VENDOR=0
+MOUNTED_PRODUCT=0
+OUTPUT_CREATED=0
+MANIFEST_CREATED=0
+CHECKSUM_CREATED=0
+BUILD_COMPLETE=0
+
+cleanup() {
+    set +e
+    sync
+    if [ "$MOUNTED_PRODUCT" = 1 ]; then umount "$MNT_PRODUCT"; fi
+    if [ "$MOUNTED_VENDOR" = 1 ]; then umount "$MNT_VENDOR"; fi
+    if [ "$MOUNTED_SYSTEM" = 1 ]; then umount "$MNT_SYSTEM"; fi
+    if [ -n "$LOOP_PRODUCT" ]; then losetup -d "$LOOP_PRODUCT"; fi
+    if [ -n "$LOOP_VENDOR" ]; then losetup -d "$LOOP_VENDOR"; fi
+    if [ -n "$LOOP_SYSTEM" ]; then losetup -d "$LOOP_SYSTEM"; fi
+    rm -f "$PARTIAL_OUTPUT"
+    if [ "$BUILD_COMPLETE" != 1 ]; then
+        if [ "$CHECKSUM_CREATED" = 1 ]; then rm -f "$CHECKSUM_OUTPUT"; fi
+        if [ "$MANIFEST_CREATED" = 1 ]; then rm -f "$MANIFEST_OUTPUT"; fi
+        if [ "$OUTPUT_CREATED" = 1 ]; then rm -f "$OUTPUT"; fi
+    fi
+    rm -rf "$WORK"
+}
+trap cleanup EXIT INT TERM
+
+set_selinux() {
+    local context="$1"
+    shift
+    python3 - "$context" "$@" <<'PY'
+import os
+import sys
+
+value = sys.argv[1].encode("ascii") + b"\0"
+for item in sys.argv[2:]:
+    os.setxattr(item, b"security.selinux", value, follow_symlinks=False)
+PY
+}
+
+check_ext4() {
+    local device="$1"
+    set +e
+    e2fsck -pf "$device"
+    local result=$?
+    set -e
+    if [ "$result" -gt 1 ]; then
+        echo "ERROR: e2fsck failed for $device (status $result)" >&2
+        exit 1
+    fi
+}
+
+echo "[1/7] Validating repository port files"
+python3 "$SCRIPT_DIR/rg28xx_image.py" validate-tree --repo-root "$REPO_ROOT" >/dev/null
+
+echo "[2/7] Inflating the base image as a sparse raw file"
+python3 "$SCRIPT_DIR/rg28xx_image.py" inflate-sparse "$BASE_IMAGE" "$RAW" >/dev/null
+
+echo "[3/7] Replacing RG28XX boot firmware, DTB, and boot artwork"
+PREPARE_ARGS=(prepare-board --image "$RAW" --donor-root "$DONOR_ROOT" --manifest "$BOARD_MANIFEST")
+if [ "$USE_DONOR_KERNEL" = 1 ]; then PREPARE_ARGS+=(--use-donor-kernel); fi
+python3 "$SCRIPT_DIR/rg28xx_image.py" "${PREPARE_ARGS[@]}" >/dev/null
+
+echo "[4/7] Mounting Android system, vendor, and product"
+mkdir -p "$MNT_SYSTEM" "$MNT_VENDOR" "$MNT_PRODUCT"
+LOOP_SYSTEM="$(losetup --find --show --offset 289406976 --sizelimit 2147483648 "$RAW")"
+LOOP_VENDOR="$(losetup --find --show --offset 2436890624 --sizelimit 536870912 "$RAW")"
+LOOP_PRODUCT="$(losetup --find --show --offset 2973761536 --sizelimit 536870912 "$RAW")"
+mount -t ext4 -o rw "$LOOP_SYSTEM" "$MNT_SYSTEM"
+MOUNTED_SYSTEM=1
+mount -t ext4 -o rw "$LOOP_VENDOR" "$MNT_VENDOR"
+MOUNTED_VENDOR=1
+mount -t ext4 -o rw "$LOOP_PRODUCT" "$MNT_PRODUCT"
+MOUNTED_PRODUCT=1
+
+SYSTEM_ROOT="$MNT_SYSTEM/system"
+VENDOR_ROOT="$MNT_VENDOR"
+PRODUCT_ROOT="$MNT_PRODUCT"
+for required in \
+    "$SYSTEM_ROOT/build.prop" \
+    "$SYSTEM_ROOT/bin/hw/android.hidl.allocator@1.0-service" \
+    "$VENDOR_ROOT/build.prop" \
+    "$VENDOR_ROOT/bin/rg34xx-grow-storage" \
+    "$VENDOR_ROOT/bin/rg34xx-usb-debug.sh" \
+    "$VENDOR_ROOT/etc/init/hw/init.sun50iw9p1.usb.rc" \
+    "$VENDOR_ROOT/etc/vintf/manifest.xml" \
+    "$PRODUCT_ROOT/build.prop"
+do
+    if [ ! -f "$required" ]; then
+        echo "ERROR: base partition is missing ${required#"$WORK"/}" >&2
+        exit 1
+    fi
+done
+
+echo "[5/7] Applying the RG28XX Android hardware overlay"
+rm -f \
+    "$VENDOR_ROOT/bin/rg34xx-boot-trim.sh" \
+    "$VENDOR_ROOT/bin/rg34xx-default-home.sh" \
+    "$VENDOR_ROOT/bin/rg34xx-hardware-v27.sh" \
+    "$VENDOR_ROOT/bin/rg34xx-joymouse" \
+    "$VENDOR_ROOT/bin/rg34xx-lid-sleep.sh" \
+    "$VENDOR_ROOT/bin/rg34xx-owner-setup.sh" \
+    "$VENDOR_ROOT/bin/rg34xx-ram-profile.sh" \
+    "$VENDOR_ROOT/etc/init/rg34xx-default-home.rc" \
+    "$VENDOR_ROOT/etc/init/rg34xx-owner-setup.rc"
+rm -rf \
+    "$VENDOR_ROOT/etc/rg34xx-disabled-init" \
+    "$VENDOR_ROOT/etc/rg34xx-disabled-features"
+
+find "$VENDOR_ROOT/etc/init" -maxdepth 1 -type f \
+    \( -iname '*bluetooth*' -o -iname '*camera*' -o -iname '*wlan*' -o -iname '*wifi*' \) \
+    -delete
+for feature in \
+    android.hardware.bluetooth.xml \
+    android.hardware.bluetooth_le.xml \
+    android.hardware.camera.external.xml \
+    android.hardware.camera.flash-autofocus.xml \
+    android.hardware.camera.front.xml \
+    android.hardware.ethernet.xml \
+    android.hardware.touchscreen.xml \
+    android.hardware.touchscreen.multitouch.xml \
+    android.hardware.wifi.xml \
+    android.hardware.wifi.direct.xml \
+    android.hardware.wifi.passpoint.xml \
+    rg34xx-handheld.xml \
+    id.hardware.camera.xml
+do
+    rm -f "$VENDOR_ROOT/etc/permissions/$feature"
+done
+
+cp -a "$REPO_ROOT/devices/rg28xx/vendor/." "$VENDOR_ROOT/"
+mkdir -p "$VENDOR_ROOT/etc/rg28xx/retroarch"
+cp "$REPO_ROOT/configs/retroarch/retroarch.cfg" \
+    "$REPO_ROOT/configs/retroarch/Anbernic_RG28XX_Controller.cfg" \
+    "$VENDOR_ROOT/etc/rg28xx/retroarch/"
+
+python3 "$SCRIPT_DIR/rg28xx_image.py" patch-properties vendor "$VENDOR_ROOT/build.prop" >/dev/null
+python3 "$SCRIPT_DIR/rg28xx_image.py" patch-properties system "$SYSTEM_ROOT/build.prop" >/dev/null
+python3 "$SCRIPT_DIR/rg28xx_image.py" patch-properties product "$PRODUCT_ROOT/build.prop" >/dev/null
+python3 "$SCRIPT_DIR/rg28xx_image.py" patch-vintf "$VENDOR_ROOT/etc/vintf/manifest.xml" >/dev/null
+
+find "$VENDOR_ROOT/bin" -maxdepth 1 -type f -name 'rg28xx-*.sh' -exec chown 0:0 {} +
+find "$VENDOR_ROOT/bin" -maxdepth 1 -type f -name 'rg28xx-*.sh' -exec chmod 0755 {} +
+find "$VENDOR_ROOT/etc" -type f \
+    \( -name 'rg28xx-*' -o -name 'Anbernic_RG28XX_Controller.kl' -o -name 'ANBERNIC-keys.kl' \
+       -o -name 'axp2202-pek.kl' -o -name 'gameconsole_unavailable_features.xml' \
+       -o -name 'fstab.sun50iw9p1' -o -path '*/rg28xx/retroarch/*' \) \
+    -exec chown 0:0 {} + -exec chmod 0644 {} +
+set_selinux u:object_r:vendor_file:s0 \
+    "$VENDOR_ROOT"/bin/rg28xx-*.sh \
+    "$VENDOR_ROOT/build.prop"
+while IFS= read -r -d '' file; do
+    set_selinux u:object_r:vendor_configs_file:s0 "$file"
+done < <(find "$VENDOR_ROOT/etc" -type f \
+    \( -name 'rg28xx-*' -o -name 'Anbernic_RG28XX_Controller.kl' -o -name 'ANBERNIC-keys.kl' \
+       -o -name 'axp2202-pek.kl' -o -name 'gameconsole_unavailable_features.xml' \
+       -o -name 'fstab.sun50iw9p1' -o -path '*/rg28xx/retroarch/*' \) -print0)
+
+sync
+umount "$MNT_PRODUCT"; MOUNTED_PRODUCT=0
+umount "$MNT_VENDOR"; MOUNTED_VENDOR=0
+umount "$MNT_SYSTEM"; MOUNTED_SYSTEM=0
+check_ext4 "$LOOP_PRODUCT"
+check_ext4 "$LOOP_VENDOR"
+check_ext4 "$LOOP_SYSTEM"
+losetup -d "$LOOP_PRODUCT"; LOOP_PRODUCT=
+losetup -d "$LOOP_VENDOR"; LOOP_VENDOR=
+losetup -d "$LOOP_SYSTEM"; LOOP_SYSTEM=
+
+echo "[6/7] Compressing the flashable image"
+gzip -n -9 -c "$RAW" > "$PARTIAL_OUTPUT"
+mv "$PARTIAL_OUTPUT" "$OUTPUT"
+OUTPUT_CREATED=1
+
+echo "[7/7] Writing checksum and board manifest"
+python3 "$SCRIPT_DIR/rg28xx_image.py" finalize-manifest \
+    --board-manifest "$BOARD_MANIFEST" \
+    --source-image "$BASE_IMAGE" \
+    --output-image "$OUTPUT" \
+    --manifest "$MANIFEST_OUTPUT" >/dev/null
+MANIFEST_CREATED=1
+OUTPUT_DIR="$(dirname "$OUTPUT")"
+OUTPUT_NAME="$(basename "$OUTPUT")"
+(
+    cd "$OUTPUT_DIR"
+    sha256sum "$OUTPUT_NAME" > "${OUTPUT_NAME}.sha256"
+)
+CHECKSUM_CREATED=1
+BUILD_COMPLETE=1
+
+echo "Created: $OUTPUT"
+echo "Checksum: $CHECKSUM_OUTPUT"
+echo "Manifest: $MANIFEST_OUTPUT"

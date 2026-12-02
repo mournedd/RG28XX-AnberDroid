@@ -1,0 +1,853 @@
+#!/usr/bin/env python3
+"""Board-level image tooling for the Andr36oid RG28XX port.
+
+The RG34XX SP Android image and the RG28XX stock firmware share the
+Allwinner H700 boot protocol, but their boot0, U-Boot package, device tree,
+and rotated boot resources are board-specific.  This tool verifies those
+boundaries before changing an image.
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+import struct
+import sys
+import xml.etree.ElementTree as ET
+import zlib
+
+
+SECTOR_SIZE = 512
+BOOT0_OFFSET = 262_144
+BOOT0_SIZE = 65_536
+BOOT_PACKAGE_OFFSET = 16_793_600
+BOOT_PACKAGE_SIZE = 1_310_720
+RESOURCE_OFFSET = 171_966_464
+RESOURCE_SIZE = 33_554_432
+BOOT_OFFSET = 222_298_112
+BOOT_SIZE = 67_108_864
+
+EXPECTED_PARTITIONS = (
+    ("Roms", 37_748_736, 134_217_728),
+    ("boot-resource", RESOURCE_OFFSET, RESOURCE_SIZE),
+    ("env", 205_520_896, 16_777_216),
+    ("boot", BOOT_OFFSET, BOOT_SIZE),
+    ("rootfs", 289_406_976, 2_147_483_648),
+    ("appfs", 2_436_890_624, 536_870_912),
+    ("UDISK", 2_973_761_536, 536_870_912),
+    ("userdata", 3_510_632_448, 8_589_934_592),
+)
+
+KNOWN_DONOR_HASHES = {
+    "boot0": "5defacaa2840dd31271c02138357465a41cf412b8b6ccf88bc616296c8834d05",
+    "boot_package": "afc87289b6b913fb95cc431657cb8c5496f13f0cf69b91e37f1f8d890de5735f",
+    "kernel": "b94efb27b3252f0915a650aa7db8a0337f24b506be4882730961fc9633c1a884",
+    "bootlogo": "7907c80fa857a4c5ac05312f58e53ff094a37e038a99286decbf71e322eadd1d",
+    "battery": "ad6cf8475773544e1c17607bc112d8e4792fff0e8287d9cbd71b05d6403882aa",
+}
+
+
+class PortError(RuntimeError):
+    """Raised when an input fails a port safety check."""
+
+
+def align(value: int, alignment: int) -> int:
+    return (value + alignment - 1) // alignment * alignment
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: Path, chunk_size: int = 16 * 1024 * 1024) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        while chunk := stream.read(chunk_size):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+class BootImage:
+    """Parser/rebuilder for Android boot image header versions 0 through 2."""
+
+    def __init__(self, data: bytes):
+        if len(data) < 2_048 or data[:8] != b"ANDROID!":
+            raise PortError("not an Android boot image")
+
+        self.original = data
+        self.kernel_size = struct.unpack_from("<I", data, 8)[0]
+        self.ramdisk_size = struct.unpack_from("<I", data, 16)[0]
+        self.second_size = struct.unpack_from("<I", data, 24)[0]
+        self.page_size = struct.unpack_from("<I", data, 36)[0]
+        self.header_version = struct.unpack_from("<I", data, 40)[0]
+
+        if self.page_size not in (2_048, 4_096, 8_192, 16_384):
+            raise PortError(f"unsupported boot page size: {self.page_size}")
+        if self.header_version not in (0, 1, 2):
+            raise PortError(f"unsupported boot header version: {self.header_version}")
+        if len(data) < self.page_size:
+            raise PortError("truncated boot header page")
+
+        self.header = bytearray(data[: self.page_size])
+        self.recovery_dtbo_size = 0
+        self.dtb_size = 0
+        if self.header_version >= 1:
+            self.recovery_dtbo_size = struct.unpack_from("<I", data, 1_632)[0]
+        if self.header_version >= 2:
+            self.dtb_size = struct.unpack_from("<I", data, 1_648)[0]
+
+        kernel_offset = self.page_size
+        ramdisk_offset = kernel_offset + align(self.kernel_size, self.page_size)
+        second_offset = ramdisk_offset + align(self.ramdisk_size, self.page_size)
+        recovery_offset = second_offset + align(self.second_size, self.page_size)
+        dtb_offset = recovery_offset + align(self.recovery_dtbo_size, self.page_size)
+        end_offset = dtb_offset + align(self.dtb_size, self.page_size)
+        if end_offset > len(data):
+            raise PortError("boot image sections extend beyond the partition")
+
+        self.kernel = data[kernel_offset : kernel_offset + self.kernel_size]
+        self.ramdisk = data[ramdisk_offset : ramdisk_offset + self.ramdisk_size]
+        self.second = data[second_offset : second_offset + self.second_size]
+        self.recovery_dtbo = data[recovery_offset : recovery_offset + self.recovery_dtbo_size]
+        self.dtb = data[dtb_offset : dtb_offset + self.dtb_size]
+
+    @property
+    def board_name(self) -> str:
+        return bytes(self.header[48:64]).split(b"\0", 1)[0].decode("ascii", "replace")
+
+    def _image_id(self) -> bytes:
+        digest = hashlib.sha1()
+        sections = [self.kernel, self.ramdisk, self.second]
+        if self.header_version >= 1:
+            sections.append(self.recovery_dtbo)
+        if self.header_version >= 2:
+            sections.append(self.dtb)
+        for section in sections:
+            digest.update(section)
+            digest.update(struct.pack("<I", len(section)))
+        return digest.digest()
+
+    def build(self, partition_size: int | None = None) -> bytes:
+        if self.header_version < 2 and self.dtb:
+            raise PortError("a separate DTB requires Android boot header version 2")
+
+        header = bytearray(self.header)
+        struct.pack_into("<I", header, 8, len(self.kernel))
+        struct.pack_into("<I", header, 16, len(self.ramdisk))
+        struct.pack_into("<I", header, 24, len(self.second))
+        if self.header_version >= 1:
+            struct.pack_into("<I", header, 1_632, len(self.recovery_dtbo))
+            recovery_offset = (
+                self.page_size
+                + align(len(self.kernel), self.page_size)
+                + align(len(self.ramdisk), self.page_size)
+                + align(len(self.second), self.page_size)
+            )
+            struct.pack_into("<Q", header, 1_636, recovery_offset if self.recovery_dtbo else 0)
+        if self.header_version >= 2:
+            struct.pack_into("<I", header, 1_648, len(self.dtb))
+        header[576:608] = self._image_id() + bytes(12)
+
+        output = bytearray(header)
+        for section in (self.kernel, self.ramdisk, self.second):
+            output.extend(section)
+            output.extend(bytes(align(len(output), self.page_size) - len(output)))
+        if self.header_version >= 1:
+            output.extend(self.recovery_dtbo)
+            output.extend(bytes(align(len(output), self.page_size) - len(output)))
+        if self.header_version >= 2:
+            output.extend(self.dtb)
+            output.extend(bytes(align(len(output), self.page_size) - len(output)))
+
+        if partition_size is not None:
+            if len(output) > partition_size:
+                raise PortError(
+                    f"rebuilt boot image is {len(output)} bytes; partition is {partition_size} bytes"
+                )
+            output.extend(bytes(partition_size - len(output)))
+        return bytes(output)
+
+    def describe(self) -> dict[str, object]:
+        return {
+            "header_version": self.header_version,
+            "page_size": self.page_size,
+            "board_name": self.board_name,
+            "kernel_bytes": len(self.kernel),
+            "kernel_sha256": sha256_bytes(self.kernel),
+            "ramdisk_bytes": len(self.ramdisk),
+            "ramdisk_sha256": sha256_bytes(self.ramdisk),
+            "dtb_bytes": len(self.dtb),
+            "dtb_sha256": sha256_bytes(self.dtb) if self.dtb else None,
+        }
+
+
+class SunxiPackage:
+    """Reader for the simple Allwinner ``sunxi-package`` item table."""
+
+    ENTRY_STRIDE = 0x170
+    NAME_OFFSET = 0x40
+    INFO_OFFSET = 0x80
+
+    def __init__(self, data: bytes):
+        if not data.startswith(b"sunxi-package"):
+            raise PortError("donor boot package is not a sunxi-package")
+        self.data = data
+        self.items: dict[str, bytes] = {}
+        for index in range(32):
+            name_offset = self.NAME_OFFSET + index * self.ENTRY_STRIDE
+            info_offset = self.INFO_OFFSET + index * self.ENTRY_STRIDE
+            if info_offset + 8 > len(data):
+                break
+            raw_name = data[name_offset : name_offset + 32].split(b"\0", 1)[0]
+            if not raw_name:
+                break
+            try:
+                name = raw_name.decode("ascii")
+            except UnicodeDecodeError as error:
+                raise PortError("invalid sunxi-package item name") from error
+            offset, length = struct.unpack_from("<II", data, info_offset)
+            if not length or offset + length > len(data):
+                raise PortError(f"invalid sunxi-package range for {name}")
+            if name in self.items:
+                raise PortError(f"duplicate sunxi-package item: {name}")
+            self.items[name] = data[offset : offset + length]
+        if "dtb" not in self.items:
+            raise PortError("sunxi-package has no DTB item")
+
+    def rg28xx_dtb(self) -> bytes:
+        dtb = self.items["dtb"]
+        if len(dtb) < 40 or dtb[:4] != b"\xd0\r\xfe\xed":
+            raise PortError("donor DTB has no flattened-device-tree header")
+        declared_size = struct.unpack_from(">I", dtb, 4)[0]
+        if declared_size != len(dtb):
+            raise PortError("donor DTB size does not match its header")
+        if b"Anbernic RG28XX" not in dtb:
+            raise PortError("donor DTB does not identify an Anbernic RG28XX")
+        if b"fog_fj035fhd05_v1" not in dtb:
+            raise PortError("donor DTB does not contain the RG28XX panel configuration")
+        return dtb
+
+
+def parse_gpt(stream) -> list[dict[str, object]]:
+    stream.seek(SECTOR_SIZE)
+    header = stream.read(92)
+    if len(header) != 92 or header[:8] != b"EFI PART":
+        raise PortError("missing primary GPT header")
+    header_size = struct.unpack_from("<I", header, 12)[0]
+    header_crc = struct.unpack_from("<I", header, 16)[0]
+    if not 92 <= header_size <= SECTOR_SIZE:
+        raise PortError("invalid GPT header size")
+    full_header = bytearray(header[:header_size])
+    full_header[16:20] = bytes(4)
+    if zlib.crc32(full_header) & 0xFFFFFFFF != header_crc:
+        raise PortError("primary GPT header CRC mismatch")
+
+    table_lba, entry_count, entry_size, table_crc = struct.unpack_from("<QIII", header, 72)
+    if not 1 <= entry_count <= 256 or not 128 <= entry_size <= 1_024:
+        raise PortError("unsupported GPT entry table geometry")
+    stream.seek(table_lba * SECTOR_SIZE)
+    table = stream.read(entry_count * entry_size)
+    if len(table) != entry_count * entry_size:
+        raise PortError("truncated GPT entry table")
+    if zlib.crc32(table) & 0xFFFFFFFF != table_crc:
+        raise PortError("primary GPT entry table CRC mismatch")
+
+    partitions = []
+    for index in range(entry_count):
+        entry = table[index * entry_size : (index + 1) * entry_size]
+        if entry[:16] == bytes(16):
+            continue
+        first_lba, last_lba, attributes = struct.unpack_from("<QQQ", entry, 32)
+        if last_lba < first_lba:
+            raise PortError(f"invalid GPT range in entry {index + 1}")
+        name = entry[56:128].decode("utf-16le", "strict").rstrip("\0")
+        partitions.append(
+            {
+                "index": index + 1,
+                "name": name,
+                "offset": first_lba * SECTOR_SIZE,
+                "bytes": (last_lba - first_lba + 1) * SECTOR_SIZE,
+                "attributes": attributes,
+            }
+        )
+    return partitions
+
+
+def verify_android_layout(stream) -> list[dict[str, object]]:
+    partitions = parse_gpt(stream)
+    actual = [(p["name"], p["offset"], p["bytes"]) for p in partitions]
+    if actual != list(EXPECTED_PARTITIONS):
+        expected_text = ", ".join(name for name, _, _ in EXPECTED_PARTITIONS)
+        actual_text = ", ".join(str(p["name"]) for p in partitions)
+        raise PortError(
+            f"image is not the expected Andr36oid layout; expected [{expected_text}], got [{actual_text}]"
+        )
+    return partitions
+
+
+class Fat16Image:
+    """Minimal FAT16 reader/writer used for same-size boot artwork replacement."""
+
+    def __init__(self, data: bytes):
+        self.data = bytearray(data)
+        if len(data) < 512 or data[510:512] != b"\x55\xaa":
+            raise PortError("boot-resource image has no FAT boot signature")
+        self.bytes_per_sector = struct.unpack_from("<H", data, 11)[0]
+        self.sectors_per_cluster = data[13]
+        self.reserved_sectors = struct.unpack_from("<H", data, 14)[0]
+        self.fat_count = data[16]
+        self.root_entries = struct.unpack_from("<H", data, 17)[0]
+        self.fat_sectors = struct.unpack_from("<H", data, 22)[0]
+        if (
+            self.bytes_per_sector not in (512, 1_024, 2_048, 4_096)
+            or not self.sectors_per_cluster
+            or not self.fat_count
+            or not self.root_entries
+            or not self.fat_sectors
+        ):
+            raise PortError("boot-resource image is not FAT16")
+        self.cluster_size = self.bytes_per_sector * self.sectors_per_cluster
+        self.fat_offset = self.reserved_sectors * self.bytes_per_sector
+        self.root_offset = (
+            self.reserved_sectors + self.fat_count * self.fat_sectors
+        ) * self.bytes_per_sector
+        self.root_size = self.root_entries * 32
+        root_sectors = align(self.root_size, self.bytes_per_sector) // self.bytes_per_sector
+        self.data_offset = (
+            self.reserved_sectors + self.fat_count * self.fat_sectors + root_sectors
+        ) * self.bytes_per_sector
+        if self.data_offset >= len(data):
+            raise PortError("FAT16 data area lies outside the resource image")
+
+    @staticmethod
+    def _short_name(entry: bytes) -> str:
+        base = entry[:8].decode("ascii", "replace").rstrip()
+        extension = entry[8:11].decode("ascii", "replace").rstrip()
+        return f"{base}.{extension}" if extension else base
+
+    def _cluster_offset(self, cluster: int) -> int:
+        if cluster < 2:
+            raise PortError("invalid FAT16 data cluster")
+        offset = self.data_offset + (cluster - 2) * self.cluster_size
+        if offset + self.cluster_size > len(self.data):
+            raise PortError("FAT16 cluster lies outside the resource image")
+        return offset
+
+    def _cluster_chain(self, first_cluster: int) -> list[int]:
+        chain = []
+        seen = set()
+        cluster = first_cluster
+        while 2 <= cluster < 0xFFF8:
+            if cluster in seen:
+                raise PortError("FAT16 cluster loop detected")
+            seen.add(cluster)
+            chain.append(cluster)
+            entry_offset = self.fat_offset + cluster * 2
+            if entry_offset + 2 > len(self.data):
+                raise PortError("FAT16 table entry lies outside the image")
+            cluster = struct.unpack_from("<H", self.data, entry_offset)[0]
+        if not chain or cluster < 0xFFF8:
+            raise PortError("invalid FAT16 cluster chain terminator")
+        return chain
+
+    def _directory_entries(self, cluster: int | None):
+        if cluster is None:
+            ranges = ((self.root_offset, self.root_size),)
+        else:
+            ranges = tuple(
+                (self._cluster_offset(item), self.cluster_size)
+                for item in self._cluster_chain(cluster)
+            )
+        for start, length in ranges:
+            for offset in range(start, start + length, 32):
+                yield offset, bytes(self.data[offset : offset + 32])
+
+    def _find_entry(self, path: str) -> tuple[int, int, int]:
+        parts = [part.upper() for part in path.strip("/").split("/") if part]
+        if not parts:
+            raise PortError("empty FAT16 path")
+        directory_cluster: int | None = None
+        for part_index, part in enumerate(parts):
+            found = None
+            found_offset = 0
+            for offset, entry in self._directory_entries(directory_cluster):
+                if len(entry) < 32 or entry[0] == 0x00:
+                    break
+                if entry[0] == 0xE5 or entry[11] == 0x0F or entry[11] & 0x08:
+                    continue
+                if self._short_name(entry).upper() == part:
+                    found = entry
+                    found_offset = offset
+                    break
+            if found is None:
+                raise PortError(f"{path} is missing from the boot-resource image")
+            cluster = struct.unpack_from("<H", found, 26)[0]
+            size = struct.unpack_from("<I", found, 28)[0]
+            is_directory = bool(found[11] & 0x10)
+            if part_index < len(parts) - 1:
+                if not is_directory:
+                    raise PortError(f"{part} is not a FAT16 directory")
+                directory_cluster = cluster
+            else:
+                if is_directory:
+                    raise PortError(f"{path} is a directory, not a file")
+                return cluster, size, found_offset
+        raise AssertionError("unreachable")
+
+    def replace_same_size(self, path: str, replacement: bytes) -> None:
+        _, old_size, _ = self._find_entry(path)
+        if len(replacement) != old_size:
+            raise PortError(
+                f"{path} donor size is {len(replacement)} bytes; resource file is {old_size} bytes"
+            )
+        self.replace_file(path, replacement)
+
+    def _write_fat(self, cluster: int, value: int) -> None:
+        for fat_index in range(self.fat_count):
+            offset = (
+                self.fat_offset
+                + fat_index * self.fat_sectors * self.bytes_per_sector
+                + cluster * 2
+            )
+            if offset + 2 > len(self.data):
+                raise PortError("FAT16 table entry lies outside the resource image")
+            struct.pack_into("<H", self.data, offset, value)
+
+    def replace_file(self, path: str, replacement: bytes) -> None:
+        """Replace a FAT16 file, allocating free clusters when it grows."""
+
+        first_cluster, _, entry_offset = self._find_entry(path)
+        chain = self._cluster_chain(first_cluster)
+        needed = max(1, align(len(replacement), self.cluster_size) // self.cluster_size)
+        if needed > len(chain):
+            data_clusters = (len(self.data) - self.data_offset) // self.cluster_size
+            free = []
+            for cluster in range(2, data_clusters + 2):
+                fat_entry = self.fat_offset + cluster * 2
+                if fat_entry + 2 > len(self.data):
+                    break
+                value = struct.unpack_from("<H", self.data, fat_entry)[0]
+                if value == 0:
+                    free.append(cluster)
+                    if len(free) == needed - len(chain):
+                        break
+            if len(free) != needed - len(chain):
+                raise PortError(f"not enough FAT16 space to grow {path}")
+            chain.extend(free)
+
+        active_chain = chain[:needed]
+        for index, cluster in enumerate(active_chain):
+            next_cluster = active_chain[index + 1] if index + 1 < len(active_chain) else 0xFFFF
+            self._write_fat(cluster, next_cluster)
+        for cluster in chain[needed:]:
+            self._write_fat(cluster, 0)
+
+        struct.pack_into("<H", self.data, entry_offset + 26, active_chain[0])
+        struct.pack_into("<I", self.data, entry_offset + 28, len(replacement))
+        position = 0
+        for cluster in active_chain:
+            count = min(self.cluster_size, len(replacement) - position)
+            offset = self._cluster_offset(cluster)
+            self.data[offset : offset + self.cluster_size] = bytes(self.cluster_size)
+            if count:
+                self.data[offset : offset + count] = replacement[position : position + count]
+            position += count
+        if position != len(replacement):
+            raise PortError(f"failed to replace all bytes of {path}")
+
+
+def donor_paths(root: Path) -> dict[str, Path]:
+    candidates = {
+        "boot0": (
+            root / "boot0.img",
+            root / "board/allwinner/h700/rg28xx/partitions/boot0.img",
+        ),
+        "boot_package": (
+            root / "boot_package.fex",
+            root / "board/allwinner/h700/rg28xx/partitions/boot_package.fex",
+        ),
+        "kernel": (
+            root / "boot.img-zImage",
+            root / "package/boot/uboot-h700/rg28xx/boot/boot.img-zImage",
+        ),
+        "bootlogo": (
+            root / "bootlogo.bmp",
+            root / "board/allwinner/h700/rg28xx/boot/bootlogo.bmp",
+        ),
+        "battery": (
+            root / "bat/battery.bmp",
+            root / "board/allwinner/h700/rg28xx/boot/bat/battery.bmp",
+        ),
+    }
+    resolved = {}
+    for name, paths in candidates.items():
+        match = next((path for path in paths if path.is_file()), None)
+        if match is None and name != "kernel":
+            rendered = " or ".join(str(path) for path in paths)
+            raise PortError(f"missing RG28XX donor {name}: expected {rendered}")
+        if match is not None:
+            resolved[name] = match
+    return resolved
+
+
+def validate_bmp(
+    path: Path, expected_width: int, expected_height: int, expected_bits: int
+) -> bytes:
+    data = path.read_bytes()
+    if len(data) < 54 or data[:2] != b"BM":
+        raise PortError(f"{path} is not a BMP image")
+    width, height, planes, bits = struct.unpack_from("<iiHH", data, 18)
+    if (
+        width != expected_width
+        or abs(height) != expected_height
+        or planes != 1
+        or bits != expected_bits
+    ):
+        raise PortError(
+            f"{path} must be a {expected_bits}-bit "
+            f"{expected_width}x{expected_height} RG28XX bitmap"
+        )
+    return data
+
+
+def prepare_board(image_path: Path, donor_root: Path, use_donor_kernel: bool = False) -> dict[str, object]:
+    paths = donor_paths(donor_root)
+    boot0 = paths["boot0"].read_bytes()
+    package_data = paths["boot_package"].read_bytes()
+    if len(boot0) != BOOT0_SIZE:
+        raise PortError(f"RG28XX boot0 must be {BOOT0_SIZE} bytes")
+    if len(package_data) != BOOT_PACKAGE_SIZE:
+        raise PortError(f"RG28XX boot package must be {BOOT_PACKAGE_SIZE} bytes")
+    package = SunxiPackage(package_data)
+    dtb = package.rg28xx_dtb()
+    bootlogo = validate_bmp(paths["bootlogo"], 640, 480, 32)
+    battery = validate_bmp(paths["battery"], 250, 120, 32)
+
+    donor_hashes = {
+        "boot0": sha256_bytes(boot0),
+        "boot_package": sha256_bytes(package_data),
+        "dtb": sha256_bytes(dtb),
+        "bootlogo": sha256_bytes(bootlogo),
+        "battery": sha256_bytes(battery),
+    }
+    recognized = {
+        key: donor_hashes[key] == KNOWN_DONOR_HASHES[key]
+        for key in ("boot0", "boot_package", "bootlogo", "battery")
+    }
+
+    with image_path.open("r+b") as image:
+        partitions = verify_android_layout(image)
+        image.seek(0, os.SEEK_END)
+        if image.tell() < BOOT_OFFSET + BOOT_SIZE:
+            raise PortError("image is truncated before the Android boot partition")
+
+        image.seek(BOOT_OFFSET)
+        base_boot = BootImage(image.read(BOOT_SIZE))
+        if base_boot.header_version != 2 or not base_boot.dtb:
+            raise PortError("base Android boot image must use header v2 with a separate DTB")
+        old_boot = base_boot.describe()
+        base_boot.dtb = dtb
+        if use_donor_kernel:
+            if "kernel" not in paths:
+                raise PortError("--use-donor-kernel requires boot.img-zImage in the donor tree")
+            kernel = paths["kernel"].read_bytes()
+            if b"binder.devices" not in kernel or b"ashmem: initialized" not in kernel:
+                raise PortError("donor kernel lacks required Android Binder/ashmem support")
+            base_boot.kernel = kernel
+            donor_hashes["kernel"] = sha256_bytes(kernel)
+            recognized["kernel"] = donor_hashes["kernel"] == KNOWN_DONOR_HASHES["kernel"]
+        new_boot_data = base_boot.build(BOOT_SIZE)
+
+        image.seek(RESOURCE_OFFSET)
+        resources = Fat16Image(image.read(RESOURCE_SIZE))
+        resources.replace_file("/BOOTLOGO.BMP", bootlogo)
+        resources.replace_file("/BAT/BATTERY.BMP", battery)
+
+        # Write only after every structural and compatibility check has passed.
+        image.seek(BOOT0_OFFSET)
+        image.write(boot0)
+        image.seek(BOOT_PACKAGE_OFFSET)
+        image.write(package_data)
+        image.seek(RESOURCE_OFFSET)
+        image.write(resources.data)
+        image.seek(BOOT_OFFSET)
+        image.write(new_boot_data)
+        image.flush()
+        os.fsync(image.fileno())
+
+    return {
+        "target": "Anbernic RG28XX",
+        "image": str(image_path),
+        "partitions": partitions,
+        "kernel_source": "rg28xx-donor" if use_donor_kernel else "andr36oid-android-base",
+        "old_boot": old_boot,
+        "new_boot": base_boot.describe(),
+        "donor_hashes": donor_hashes,
+        "recognized_reference_hashes": recognized,
+        "preserved_android_env_partition": True,
+    }
+
+
+def inflate_sparse(source: Path, destination: Path, chunk_size: int = 4 * 1024 * 1024) -> None:
+    opener = gzip.open if source.suffix.lower() == ".gz" else open
+    with opener(source, "rb") as input_stream, destination.open("wb") as output_stream:
+        while chunk := input_stream.read(chunk_size):
+            if chunk.count(0) == len(chunk):
+                output_stream.seek(len(chunk), os.SEEK_CUR)
+            else:
+                output_stream.write(chunk)
+        output_stream.truncate()
+
+
+PROPERTY_SETS = {
+    "vendor": {
+        "ro.product.vendor.brand": "Anbernic",
+        "ro.product.vendor.device": "rg28xx",
+        "ro.product.vendor.manufacturer": "Anbernic",
+        "ro.product.vendor.model": "RG28XX",
+        "ro.product.vendor.name": "rg28xx",
+        "ro.product.board": "rg28xx",
+        "ro.vendor.rg28xx.port_revision": "1",
+        "ro.sf.hwrotation": "270",
+    },
+    "system": {
+        "ro.product.system.brand": "Anbernic",
+        "ro.product.system.device": "rg28xx",
+        "ro.product.system.manufacturer": "Anbernic",
+        "ro.product.system.model": "RG28XX",
+        "ro.product.system.name": "rg28xx",
+    },
+    "product": {
+        "ro.product.product.brand": "Anbernic",
+        "ro.product.product.device": "rg28xx",
+        "ro.product.product.manufacturer": "Anbernic",
+        "ro.product.product.model": "RG28XX",
+        "ro.product.product.name": "rg28xx",
+        "ro.product.brand": "Anbernic",
+        "ro.product.device": "rg28xx",
+        "ro.product.manufacturer": "Anbernic",
+        "ro.product.model": "RG28XX",
+        "ro.product.name": "rg28xx",
+        "ro.andr36oid.version": "rg28xx-port-v1",
+    },
+}
+
+PROPERTY_REMOVALS = {
+    "vendor": {
+        "ro.vendor.rg34xx.port_revision",
+        "persist.vendor.bluetooth_port",
+        "persist.log.tag.bluetooth_vendor",
+        "persist.log.tag.bluetooth_support",
+    },
+    "system": set(),
+    "product": set(),
+}
+
+
+def patch_properties(path: Path, namespace: str) -> None:
+    if namespace not in PROPERTY_SETS:
+        raise PortError(f"unknown property namespace: {namespace}")
+    original = path.read_text(encoding="utf-8")
+    updates = PROPERTY_SETS[namespace]
+    removals = PROPERTY_REMOVALS[namespace]
+    output = []
+    for line in original.splitlines():
+        if line == "# RG28XX board port":
+            continue
+        if "=" not in line or line.lstrip().startswith("#"):
+            output.append(line)
+            continue
+        key = line.split("=", 1)[0]
+        if key in removals:
+            continue
+        if key in updates:
+            continue
+        output.append(line)
+    while output and not output[-1].strip():
+        output.pop()
+    output.extend(["", "# RG28XX board port"])
+    for key, value in updates.items():
+        output.append(f"{key}={value}")
+    path.write_text("\n".join(output).rstrip() + "\n", encoding="utf-8")
+
+
+def patch_vintf(path: Path) -> list[str]:
+    tree = ET.parse(path)
+    root = tree.getroot()
+    removed = []
+    for hal in list(root.findall("hal")):
+        name = hal.findtext("name")
+        if name in {"android.hardware.bluetooth", "android.hardware.camera.provider"}:
+            root.remove(hal)
+            removed.append(name)
+    tree.write(path, encoding="unicode", xml_declaration=False)
+    with path.open("a", encoding="utf-8") as output:
+        output.write("\n")
+    return removed
+
+
+def validate_tree(repo_root: Path) -> dict[str, object]:
+    required = [
+        repo_root / "devices/rg28xx/vendor/etc/init/hw/init.sun50iw9p1.rc",
+        repo_root / "devices/rg28xx/vendor/usr/keylayout/Anbernic_RG28XX_Controller.kl",
+        repo_root / "configs/retroarch/Anbernic_RG28XX_Controller.cfg",
+        repo_root / "scripts/build_rg28xx_port.sh",
+        repo_root / ".github/workflows/build-rg28xx-image.yml",
+        repo_root / "CREDITS.md",
+    ]
+    missing = [str(path.relative_to(repo_root)) for path in required if not path.is_file()]
+    if missing:
+        raise PortError(f"missing RG28XX port files: {', '.join(missing)}")
+
+    init_text = required[0].read_text(encoding="utf-8")
+    forbidden_init = ("lid-sleep", "8821cs", "rtl_btlpm", "persist.vendor.bluetooth_port")
+    found = [token for token in forbidden_init if token in init_text]
+    if found:
+        raise PortError(f"RG28XX init still contains unsupported hardware: {', '.join(found)}")
+    if "RG28XX_VENDOR_REVISION" not in init_text or "rg28xx-hidl-memory" not in init_text:
+        raise PortError("RG28XX init is missing its board identity or video allocator service")
+
+    keylayout = required[1].read_text(encoding="utf-8")
+    forbidden_input = ("BUTTON_THUMBL", "BUTTON_THUMBR", "axis 0x02", "axis 0x03")
+    found = [token for token in forbidden_input if token in keylayout]
+    if found:
+        raise PortError(f"RG28XX keylayout still declares analog controls: {', '.join(found)}")
+
+    retroarch = required[2].read_text(encoding="utf-8")
+    if 'input_device = "Anbernic RG28XX Controller"' not in retroarch:
+        raise PortError("RetroArch autoconfig does not target the RG28XX input device")
+    if any(token in retroarch for token in ("input_l3_btn", "input_r3_btn", "_axis")):
+        raise PortError("RetroArch autoconfig still declares RG34XX SP analog controls")
+
+    global_retroarch = (repo_root / "configs/retroarch/retroarch.cfg").read_text(
+        encoding="utf-8"
+    )
+    if any(token in global_retroarch for token in ("input_player1_l3_btn", "input_player1_r3_btn", "input_player1_l_x_plus_axis")):
+        raise PortError("RetroArch defaults still declare controls absent from RG28XX")
+    if 'input_toggle_fast_forward_btn = "105"' not in global_retroarch:
+        raise PortError("RetroArch fast-forward is not mapped to RG28XX R2")
+
+    workflow = required[4].read_text(encoding="utf-8")
+    if "57afa662009641d181f57241bcc480119b131530" not in workflow:
+        raise PortError("GitHub image build does not pin the validated RG28XX donor")
+    if "scripts/build_rg28xx_port.sh" not in workflow or "actions/upload-artifact@v4" not in workflow:
+        raise PortError("GitHub image build is missing the builder or artifact upload")
+    if "67681fd18292427b829063b1fcc93f3c4b8fbe6948eed65a69ea6e9f30979e31" not in workflow:
+        raise PortError("GitHub image build is missing the verified V43 base checksum")
+    if "icameronrb/RG34XXSP-AnberDroid/releases/download/v43" not in workflow:
+        raise PortError("GitHub image build is missing the credited V43 release URL")
+    credits = required[5].read_text(encoding="utf-8")
+    credit_markers = ("Andr36oid", "icameronrb", "KNULLI", "Mikhailzrick", "Batocera", "RetroArch")
+    missing_credits = [marker for marker in credit_markers if marker not in credits]
+    if missing_credits:
+        raise PortError(f"credits are missing required upstreams: {', '.join(missing_credits)}")
+    return {"status": "PASS", "target": "Anbernic RG28XX", "files_checked": len(required)}
+
+
+def command_inspect(args) -> dict[str, object]:
+    with args.image.open("rb") as image:
+        partitions = verify_android_layout(image)
+        image.seek(BOOT_OFFSET)
+        boot = BootImage(image.read(BOOT_SIZE))
+    return {"image": str(args.image), "partitions": partitions, "boot": boot.describe()}
+
+
+def command_prepare(args) -> dict[str, object]:
+    result = prepare_board(args.image, args.donor_root, args.use_donor_kernel)
+    if args.manifest:
+        args.manifest.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    return result
+
+
+def command_finalize_manifest(args) -> dict[str, object]:
+    try:
+        data = json.loads(args.board_manifest.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        raise PortError(f"invalid board manifest: {error}") from error
+    if data.get("target") != "Anbernic RG28XX":
+        raise PortError("board manifest is not for Anbernic RG28XX")
+    data.pop("image", None)
+    data.update(
+        {
+            "source_image": args.source_image.name,
+            "output_image": args.output_image.name,
+            "output_bytes": args.output_image.stat().st_size,
+            "output_sha256": sha256_file(args.output_image),
+            "builder": "scripts/build_rg28xx_port.sh",
+        }
+    )
+    args.manifest.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return {
+        "manifest": str(args.manifest),
+        "output_sha256": data["output_sha256"],
+    }
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    inspect_parser = subparsers.add_parser("inspect", help="verify and describe an Andr36oid raw image")
+    inspect_parser.add_argument("image", type=Path)
+    inspect_parser.set_defaults(handler=command_inspect)
+
+    prepare_parser = subparsers.add_parser(
+        "prepare-board", help="replace board-specific boot data and RG28XX boot artwork"
+    )
+    prepare_parser.add_argument("--image", required=True, type=Path)
+    prepare_parser.add_argument("--donor-root", required=True, type=Path)
+    prepare_parser.add_argument("--manifest", type=Path)
+    prepare_parser.add_argument(
+        "--use-donor-kernel",
+        action="store_true",
+        help="replace the Android-tuned kernel as well as the DTB (experimental)",
+    )
+    prepare_parser.set_defaults(handler=command_prepare)
+
+    manifest_parser = subparsers.add_parser(
+        "finalize-manifest", help="add final image metadata to a board manifest"
+    )
+    manifest_parser.add_argument("--board-manifest", required=True, type=Path)
+    manifest_parser.add_argument("--source-image", required=True, type=Path)
+    manifest_parser.add_argument("--output-image", required=True, type=Path)
+    manifest_parser.add_argument("--manifest", required=True, type=Path)
+    manifest_parser.set_defaults(handler=command_finalize_manifest)
+
+    inflate_parser = subparsers.add_parser("inflate-sparse", help="decompress an image while preserving zero holes")
+    inflate_parser.add_argument("source", type=Path)
+    inflate_parser.add_argument("destination", type=Path)
+    inflate_parser.set_defaults(handler=lambda args: inflate_sparse(args.source, args.destination) or {"status": "OK"})
+
+    properties_parser = subparsers.add_parser("patch-properties", help="apply RG28XX Android identity properties")
+    properties_parser.add_argument("namespace", choices=sorted(PROPERTY_SETS))
+    properties_parser.add_argument("path", type=Path)
+    properties_parser.set_defaults(handler=lambda args: patch_properties(args.path, args.namespace) or {"status": "OK"})
+
+    vintf_parser = subparsers.add_parser("patch-vintf", help="remove unsupported RG28XX HAL declarations")
+    vintf_parser.add_argument("path", type=Path)
+    vintf_parser.set_defaults(handler=lambda args: patch_vintf(args.path) or {"status": "OK"})
+
+    tree_parser = subparsers.add_parser("validate-tree", help="check repository RG28XX invariants")
+    tree_parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[1])
+    tree_parser.set_defaults(handler=lambda args: validate_tree(args.repo_root.resolve()))
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        result = args.handler(args)
+    except (OSError, PortError, ET.ParseError) as error:
+        parser.exit(2, f"ERROR: {error}\n")
+    if result is not None:
+        print(json.dumps(result, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

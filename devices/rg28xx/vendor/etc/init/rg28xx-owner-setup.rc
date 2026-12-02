@@ -1,0 +1,24 @@
+service rg28xx-owner-setup /vendor/bin/rg28xx-owner-setup.sh
+    class late_start
+    user root
+    group root system log
+    seclabel u:r:shell:s0
+    disabled
+    oneshot
+
+# These inherited USB scripts are board-neutral and keep MTP/ADB under
+# Android's UsbDeviceManager. Their legacy filenames remain an image ABI.
+service rg28xx-usb-debug /vendor/bin/rg34xx-usb-debug.sh
+    class late_start
+    user root
+    group root system log
+    seclabel u:r:shell:s0
+    disabled
+    oneshot
+
+on boot
+    start rg28xx-owner-setup
+    start rg28xx-usb-debug
+
+on property:vendor.rg28xx.setup.ready=1
+    start rg28xx-usb-debug

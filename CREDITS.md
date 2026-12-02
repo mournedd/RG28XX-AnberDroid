@@ -1,0 +1,138 @@
+# Credits, Project Lineage, and Third-Party Ownership
+
+This RG28XX port is an adaptation and integration project. It would not exist
+without the work listed below. Credit, copyright, trademarks, and licenses
+remain with their respective authors and projects. Mention here does not imply
+that an upstream author developed, tested, supports, or endorses this port.
+
+## Direct repository lineage
+
+- **kobyfletch008** — owner of
+  [`kobyfletch008/rg34xxsp-andr36oid-rg28xx`](https://github.com/kobyfletch008/rg34xxsp-andr36oid-rg28xx),
+  the repository in which this RG28XX adaptation was requested and developed.
+  The repository description explicitly preserves that the inherited RG34XX SP
+  work is not the fork owner's original work.
+- **gamecorner-033** — maintainer of
+  [`gamecorner-033/rg34xxsp-andr36oid`](https://github.com/gamecorner-033/rg34xxsp-andr36oid),
+  the immediate parent fork. Credit includes its performance-first RG34XX SP
+  work, build and verification pipeline, Windows card updaters, RetroArch
+  configuration, microG helper, optimization analysis, and V48 integration.
+- **Bkrouse95** — author identity recorded across the performance-fork commits
+  inherited by this repository.
+- **icameronrb** — creator and physical-device tester of the original RG34XX SP
+  Android port, now maintained as
+  [`icameronrb/RG34XXSP-AnberDroid`](https://github.com/icameronrb/RG34XXSP-AnberDroid)
+  (formerly `RG34XXSP-Andr36oid`). Credit includes H700/RG34XX SP bring-up,
+  display adaptation, storage resizing, USB correction, control mapping,
+  hardware testing, video-allocator diagnosis/fix, release images, and the V43
+  image used as this port's Android base.
+
+## Andr36oid Android base
+
+- **[Andr36oid](https://github.com/andr36oid)** — the Android 11 handheld base,
+  LineageOS device integration, launcher, controller/emulator framework,
+  first-start/storage tooling, gamepad keyboard, Controller Tester, JoyMouse,
+  handheld settings, guides, and release infrastructure.
+- **itskenny0, turtleletortue, sonic011gamer, notime2d8**, and every Andr36oid
+  contributor — explicitly credited by the upstream RG34XX SP project. The
+  common-device repository currently identifies turtleletortue,
+  sonic011gamer, and notime2d8 among its contributors.
+- **Andr36oid JoyMouse contributors** — the inherited cursor service traces to
+  Andr36oid's `joyMouse` work, including the upstream checkpoint identified by
+  the RG34XX SP project as commit
+  `0c77af628427f60dd40f6f136f45af851aac7b26`.
+- **well83** — the T95 H616 Android 12 `b25-final` work used by the upstream
+  RG34XX SP port as an Allwinner Android donor. This port still runs the
+  Andr36oid Android 11 system; this credit records the vendor/platform lineage.
+
+## RG28XX board donor and Linux handheld ecosystem
+
+- **[KNULLI](https://github.com/knulli-cfw/knulli-linux)** and all KNULLI
+  contributors — the validated RG28XX boot0, U-Boot package, device tree,
+  boot artwork, battery artwork, and optional kernel donor used by the builder.
+  This repository pins donor commit
+  `57afa662009641d181f57241bcc480119b131530` so the exact source is auditable.
+- **Mikhailzrick** — author identified by KNULLI git history for the exact
+  RG28XX board and boot-package paths pinned by this port; also credited by
+  KNULLI for RG28XX input mapping and other handheld improvements.
+- **acmeplus, chrizzo-hb, and dopazz**, together with the wider KNULLI team,
+  testers, supporters, Discord community, and documentation contributors —
+  credited by KNULLI for the firmware and project infrastructure from which the
+  RG28XX donor is derived.
+- **JohnnyOnFlame** — credited by KNULLI for RG28XX rotation,
+  SDL, Linux, and porting patches used in the broader RG28XX enablement work.
+- **[Batocera](https://batocera.org/)** and its contributors — KNULLI is a
+  Batocera-derived custom firmware. KNULLI specifically thanks **susan34,
+  dmanlfc, and demetris** among the Batocera team.
+- KNULLI's upstream acknowledgements also include the **muOS team**
+  (**xonglebongle, antikk, Corey**), the **PortMaster team** (including
+  **kloptops and Cebion**), **TheGammaSqueeze/Gamma**, **Ant** and the Art Book
+  Next theme, and the **ROCKNIX team**. Those credits belong to KNULLI's broader
+  ecosystem; listing them here does not claim their direct participation in
+  this Android port.
+
+## Controls, emulation, and frontend conventions
+
+- **[libretro/RetroArch](https://github.com/libretro/RetroArch)** and all core,
+  frontend, driver, documentation, and platform contributors — the Android
+  emulation frontend targeted by the included RG28XX autoconfiguration.
+- **ArkOS, dArkOS, christianhaitian**, and their contributors — the save-file,
+  menu, and hotkey conventions referenced by the inherited RetroArch defaults.
+- **[Daijishō](https://github.com/TapiocaFox/Daijishou)** and its developers,
+  including **TapiocaFox, Post-Mortem, Jetup13, official-wizard**, and the wider
+  community — the launcher distributed by the upstream Android image.
+- **SproutLauncher / Andr36oid Launcher** and its upstream contributors — the
+  controller-oriented launcher retained by Andr36oid and selected by the
+  included first-boot setup.
+
+## Android, kernel, and hardware platform projects
+
+- **[Android Open Source Project](https://source.android.com/)** and its
+  contributors — Android framework, platform services, build system, init,
+  VINTF, input stack, and userspace foundations.
+- **[LineageOS](https://lineageos.org/)** and its contributors — the LineageOS
+  18.1 / Android 11 system base used by Andr36oid.
+- **[Linux](https://kernel.org/)** and its contributors — the kernel foundation,
+  including the vendor 4.9.170 line used by the base and donor.
+- **Anbernic** — RG28XX and RG34XX SP hardware, stock firmware, kernel/platform
+  integration, and device-specific reference material used by the upstream
+  ports. This project is unofficial and is not endorsed by Anbernic.
+- **Allwinner** — H700/H616 platform, BSP, boot firmware formats, display,
+  multimedia, PMIC, and vendor components present in the underlying firmware.
+- **Arm** and **Mali** contributors — AArch64 platform and Mali-G31 graphics
+  technology used by the H700 devices.
+- **Realtek** — wireless components inherited in the RG34XX SP source history.
+  RG28XX startup deliberately disables those absent devices.
+- **Allwinner-Homlet H6 BSP Linux 4.9** and
+  **[LPF970915/H700Android](https://github.com/LPF970915/H700Android)** — related
+  H700/Allwinner research references acknowledged by the upstream port. They
+  are not the Android base distributed or downloaded by this builder.
+
+## Build, verification, and hosting tools
+
+- **Git and GitHub**, including **GitHub Actions**, `actions/checkout`,
+  `actions/setup-python`, and `actions/upload-artifact` — source history,
+  automation, and build-artifact delivery.
+- **Python**, **GNU coreutils**, **GNU gzip**, **curl**, **util-linux**, and
+  **e2fsprogs** contributors — tooling used by the reproducible image builder,
+  GPT/boot tooling, download verification, loop mounting, and ext4 checks.
+- **OpenAI Codex** — assisted with RG28XX hardware research, implementation of
+  the board/image patcher and Android overlay, regression tests, documentation,
+  CI workflow, and source packaging. Project direction and the decision to
+  publish remain with the repository owner/maintainer.
+
+## License and redistribution statement
+
+The source repository does not claim ownership of third-party firmware,
+applications, kernels, artwork, trademarks, or binaries. The Andr36oid V43
+image and KNULLI donor are obtained from their upstream projects at build time
+and must pass pinned integrity checks. Their original licenses and distribution
+conditions continue to apply.
+
+No ROM collection or commercial game content is included. Users are
+responsible for complying with applicable licenses and for using software and
+game dumps they are legally entitled to use.
+
+If an upstream contributor or project has been omitted or described
+incorrectly, please open an issue or pull request so attribution can be
+corrected. This credit record is intended to grow rather than erase provenance.

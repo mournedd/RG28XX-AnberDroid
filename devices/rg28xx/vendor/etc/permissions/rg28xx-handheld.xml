@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<permissions>
+    <feature name="android.hardware.audio.output" />
+    <feature name="android.hardware.screen.landscape" />
+    <feature name="android.software.input_methods" />
+</permissions>

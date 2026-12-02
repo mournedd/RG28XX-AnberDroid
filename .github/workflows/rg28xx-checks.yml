@@ -1,0 +1,35 @@
+name: RG28XX port checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Unit and repository checks
+        run: |
+          python -m unittest discover -s tests -v
+          python scripts/rg28xx_image.py validate-tree
+          python -m py_compile scripts/rg28xx_image.py tests/test_rg28xx_image.py
+      - name: Shell syntax
+        run: |
+          bash -n scripts/build_rg28xx_port.sh
+          for script in devices/rg28xx/vendor/bin/*.sh; do bash -n "$script"; done
+      - name: XML syntax
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          for path in Path("devices/rg28xx").rglob("*.xml"):
+              ET.parse(path)
+              print(path)
+          PY

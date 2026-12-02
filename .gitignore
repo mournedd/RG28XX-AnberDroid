@@ -5,6 +5,8 @@ apks/
 tools/
 *.img
 *.img.gz
+*.img.gz.sha256
+RG28XX-*.manifest.json
 *.bin
 *.apk
 *.zip

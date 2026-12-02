@@ -1,0 +1,115 @@
+name: Build RG28XX flashable image
+
+run-name: Build RG28XX image by @${{ github.actor }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      use_donor_kernel:
+        description: "Experimental: replace the Android kernel with the KNULLI donor kernel"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rg28xx-image-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      DONOR_COMMIT: 57afa662009641d181f57241bcc480119b131530
+      BASE_IMAGE_URL: https://github.com/icameronrb/RG34XXSP-AnberDroid/releases/download/v43/RG34XXSP-Andr36oid-Android11-v43-complete.img.gz
+      BASE_IMAGE_SHA256: 67681fd18292427b829063b1fcc93f3c4b8fbe6948eed65a69ea6e9f30979e31
+      OUTPUT_NAME: RG28XX-Andr36oid-Android11-port-v1
+
+    steps:
+      - name: Check out port source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install image tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes e2fsprogs gzip util-linux
+
+      - name: Validate port source
+        run: |
+          python3 -m unittest discover -s tests -v
+          python3 scripts/rg28xx_image.py validate-tree
+          bash -n scripts/build_rg28xx_port.sh
+
+      - name: Validate base-image inputs
+        run: |
+          case "$BASE_IMAGE_URL" in
+            https://*) ;;
+            *) echo "The base image URL must use HTTPS." >&2; exit 2 ;;
+          esac
+          if [[ ! "$BASE_IMAGE_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo "The hardcoded base-image checksum is malformed." >&2
+            exit 2
+          fi
+
+      - name: Download and verify base image
+        run: |
+          mkdir -p work dist
+          curl --fail --show-error --silent --location \
+            --retry 3 --retry-all-errors \
+            "$BASE_IMAGE_URL" \
+            --output work/andr36oid-base.img.gz
+          printf '%s  %s\n' \
+            "${BASE_IMAGE_SHA256,,}" \
+            work/andr36oid-base.img.gz | sha256sum --check --strict
+
+      - name: Fetch pinned RG28XX donor files
+        run: |
+          git init work/knulli-linux
+          git -C work/knulli-linux remote add origin \
+            https://github.com/knulli-cfw/knulli-linux.git
+          git -C work/knulli-linux sparse-checkout init --cone
+          git -C work/knulli-linux sparse-checkout set \
+            board/allwinner/h700/rg28xx \
+            package/boot/uboot-h700/rg28xx/boot
+          git -C work/knulli-linux fetch --depth=1 origin "$DONOR_COMMIT"
+          git -C work/knulli-linux checkout --detach FETCH_HEAD
+          test "$(git -C work/knulli-linux rev-parse HEAD)" = "$DONOR_COMMIT"
+
+      - name: Build flashable RG28XX image
+        run: |
+          args=()
+          if [[ "${{ inputs.use_donor_kernel }}" == "true" ]]; then
+            args+=(--use-donor-kernel)
+          fi
+          sudo scripts/build_rg28xx_port.sh \
+            "${args[@]}" \
+            work/andr36oid-base.img.gz \
+            work/knulli-linux \
+            "dist/${OUTPUT_NAME}.img.gz"
+          sudo chown -R "$(id -u):$(id -g)" dist
+
+      - name: Verify build products
+        run: |
+          sha256sum --check "dist/${OUTPUT_NAME}.img.gz.sha256"
+          python3 -m json.tool "dist/${OUTPUT_NAME}.manifest.json" >/dev/null
+          test -s "dist/${OUTPUT_NAME}.img.gz"
+
+      - name: Upload flashable image
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.OUTPUT_NAME }}-${{ github.run_number }}
+          path: |
+            dist/${{ env.OUTPUT_NAME }}.img.gz
+            dist/${{ env.OUTPUT_NAME }}.img.gz.sha256
+            dist/${{ env.OUTPUT_NAME }}.manifest.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

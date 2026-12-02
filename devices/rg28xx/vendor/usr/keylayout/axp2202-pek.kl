@@ -1,0 +1,2 @@
+# RG28XX AXP2202/AXP2101 power key. There is no Hall lid sensor.
+key 116 POWER

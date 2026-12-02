@@ -1,0 +1,10 @@
+service rg28xx-default-home /system/bin/sh /vendor/bin/rg28xx-default-home.sh
+    class late_start
+    disabled
+    oneshot
+    user root
+    group root system
+    seclabel u:r:shell:s0
+
+on boot
+    start rg28xx-default-home

@@ -1,83 +1,157 @@
-# RG34XX SP Andr36oid — Performance-First 64-Bit Edition
+# Andr36oid for Anbernic RG28XX
 
-A performance-first community fork of **Andr36oid (Android 11 / LineageOS 18.1)** tuned specifically for the **Anbernic RG34XX SP** (Allwinner H700 quad-core Cortex-A53, Mali-G31 MP2, 2 GB RAM, 640×480 4:3 clamshell).
+This repository ports the RG34XX SP Andr36oid Android 11 image tooling to the
+Anbernic RG28XX. The software-side port is implemented: it replaces every
+board-specific boot component, applies an RG28XX Android hardware overlay,
+removes services for hardware the RG28XX does not have, and emits a complete
+flashable image with a checksum and provenance manifest.
 
-This fork strips out unused R36S/Rockchip components, `userdebug` profiling overhead, heavy launcher bloat, and broken donor HALs while adding hardware-specific power management, kernel storage optimizations, working hardware video decoding, and RG34XX SP controller profiles—leaving **~1.36 GB (`68.9%`) of RAM available at idle** for emulators, streaming, and native Android apps.
+Real-device acceptance testing is still required before this should be called
+a stable firmware release. Build and flash it only to a spare microSD card; do
+not overwrite a known-working card.
 
----
+## What the port changes
 
-## Key Capabilities & Optimizations
+- Replaces boot0 and the Allwinner U-Boot package with RG28XX versions.
+- Extracts the RG28XX DTB from that package and rebuilds the Android boot v2
+  image around it.
+- Preserves the Android-tuned H700 kernel and Android U-Boot environment by
+  default. A donor-kernel mode exists, but is experimental.
+- Replaces the rotated 640×480 boot logo and 250×120 battery bitmap, safely
+  growing their FAT16 cluster chains for the larger RG28XX 32-bit images.
+- Installs RG28XX init, storage, memory, key-layout, feature, and identity
+  configuration into Android's `system`, `vendor`, and `product` partitions.
+- Removes RG34XX SP lid, analog-stick, RTL8821CS Wi-Fi, and Bluetooth startup.
+- Removes Bluetooth and camera VINTF declarations and marks Wi-Fi, Bluetooth,
+  camera, and touchscreen features unavailable.
+- Adds RG28XX RetroArch mappings for the digital D-pad, face buttons, four
+  shoulders, Menu, Start, and Select. R2 toggles fast-forward.
 
-### Memory & Runtime Efficiency
-* **Pure 64-Bit Runtime (`zygote64`):** Boots a single 64-bit Zygote (`arm64-v8a`) instead of dual 64/32-bit Zygotes, permanently reclaiming ~45–60 MB of RAM and speeding up cold boot.
-* **Lightweight Default Frontend:** Uses the pre-profiled, AOT-compiled **Andr36oid Launcher** (`~28–40 MB` RSS) as the default home screen so the launcher stays resident in memory during heavy emulation instead of reloading on exit.
-* **Cortex-A53 Compiler Targets:** Configures Bionic and Dalvik/ART (`dex2oat` / JIT) for `cortex-a53` instruction scheduling instead of `generic`.
-* **Lean System Footprint:** Removes unused R36S/Rockchip hardware utilities, `SettingsIntelligence`, SurfaceFlinger background blur, Power Menu graph polling, `userdebug` tracing/profiling daemons, crashing donor HALs (`camera.provider`, `vendor.keymint-default`, `rild`), and 78 unused `/product/overlay` theme APKs—while preserving lazy-loaded `ThoriumWebView` (`0 MB` idle RAM), `PerfOverlay`, `GameComfort`, `GamepadKeyboard`, `JoyMouseSettings`, and `ControllerTester`.
+The RG28XX has no built-in Wi-Fi or Bluetooth, no Hall/lid sensor, no
+touchscreen, and no analog sticks. The port does not pretend those devices are
+present.
 
-### Storage, Kernel & Scheduler Tuning
-* **Kernel `sdcardfs` Storage Path:** Routes internal and external storage directly through the kernel's built-in `sdcardfs` instead of userspace FUSE (`MediaProvider`) for lower latency on ROM loads and save states.
-* **MicroSD & VM Tuning:** Disables Transparent Huge Pages (`never`), disables `sched_schedstats` profiling, tunes dirty-page writeback ratios, and optimizes TF1/TF2 (`mmcblk0`/`mmcblk1`) I/O queues (`read_ahead_kb = 512`, `iostats = 0`, `add_random = 0`).
-* **CPU Governor & Cpuset Partitioning:** Uses a boot-time `performance` boost handing off to fast-ramping `schedutil` on `sys.boot_completed`, isolates background tasks to low-impact cores, and runs post-boot idle broadcast receiver trimming alongside adaptive RAM profiling.
+## Build a flashable image
 
-### Hardware Video Decoding
-* **Framework `IAllocator/ashmem` Support:** Automatically starts `/system/bin/hw/android.hidl.allocator@1.0-service` (`rg34xx-hidl-memory`) with its `hal_allocator_default` SELinux domain and HIDL interface registration, allowing the Allwinner `OMX.allwinner.video.decoder.avc` hardware decoder and `Codec2` to allocate video buffers cleanly for **Moonlight**, **YouTube**, and media players without forcing software decoding.
+You need:
 
-### Clamshell Power & Sleep Management
-* **Event-Driven Hall-Sensor Lid Sleep (`rg34xx-lid-sleep.sh`):** Monitors the AXP2202 PMIC input device (`axp2202-pek`) at `0%` gameplay CPU overhead. Closing the lid clamps CPU clocks to `480 MHz` on `cpu0`, powers down active Wi-Fi/Bluetooth radios (saving their prior state), and forces Deep Doze; opening the lid synchronously restores full `1512 MHz` clocks across all four cores in `<2 ms` before asynchronously restoring radios.
-* **Reliable Wake on H700:** Holds a lightweight kernel partial wake lock (`rg34xx_no_mem_suspend`) so screen timeouts and lid closures turn off the panel, backlight, and radios without entering un-wakeable H700 `mem` suspend states.
+- A Linux machine or VM with root access, loop devices, ext4 tools, Python 3,
+  and gzip. WSL2 works when loop mounting is enabled.
+- An Andr36oid complete `.img` or `.img.gz` using the expected eight-partition
+  layout. The original V43 complete image and images produced by this
+  repository's RG34XX tooling use that layout.
+- An RG28XX donor tree. The reference used for this port is
+  [`knulli-cfw/knulli-linux`](https://github.com/knulli-cfw/knulli-linux) at
+  commit `57afa662009641d181f57241bcc480119b131530`.
+- Enough temporary space for a sparse 12.1 GB logical image and its compressed
+  output.
 
-### Handheld Controls & Companion Tooling
-* **RG34XX SP RetroArch Controls (`configs/retroarch/`):** Pre-configured `ANBERNIC-keys.cfg` and `retroarch.cfg` mapping the RG34XX SP's hardware HAT D-pad (`h0up`/`h0down`/`h0left`/`h0right`), face/shoulder buttons, analog sticks, and ArkOS-style hotkeys out of the box.
-* **Wireless Debugging Ready:** Enables ADB over TCP (`5555`) across reboots for cable-free ROM transfers and APK management.
-* **Optional On-Demand `microG`:** Includes a helper script (`scripts/microg/`) to install and toggle lightweight `microG` Google Services on or off (`0 MB` RAM when disabled).
+Prepare the donor and run the builder:
 
----
+```bash
+git clone --filter=blob:none https://github.com/knulli-cfw/knulli-linux.git
+git -C knulli-linux checkout 57afa662009641d181f57241bcc480119b131530
 
-## Download & Installation
+sudo scripts/build_rg28xx_port.sh \
+  RG34XXSP-Andr36oid-Android11-v43-complete.img.gz \
+  knulli-linux \
+  RG28XX-Andr36oid-Android11-port-v1.img.gz
+```
 
-Pre-built flashable images and SHA-256 checksums are published on **[GitHub Releases](https://github.com/gamecorner-033/rg34xxsp-andr36oid/releases/latest)**.
+The builder refuses an unexpected GPT layout or malformed donor, modifies a
+temporary image rather than the input, runs `e2fsck` on every changed ext4
+partition, and refuses to overwrite an existing output. It creates:
 
-### Option 1: Fresh MicroSD Flash (Recommended)
-1. Back up your microSD card (**flashing erases all data**). Use a reliable 32 GB or larger card.
-2. Download the latest complete `.img.gz` release from **[GitHub Releases](https://github.com/gamecorner-033/rg34xxsp-andr36oid/releases/latest)** and verify its SHA-256 checksum.
-3. Flash the `.img.gz` directly using [balenaEtcher](https://etcher.balena.io/) or [Rufus](https://rufus.ie/).
-4. Insert the card into the handheld's **TF1** slot and boot. Allow first-boot storage expansion to finish before powering off.
+- `RG28XX-Andr36oid-Android11-port-v1.img.gz`
+- `RG28XX-Andr36oid-Android11-port-v1.img.gz.sha256`
+- `RG28XX-Andr36oid-Android11-port-v1.manifest.json`
 
-### Option 2: In-Place Partition Update (Windows, Preserves User Data)
-1. Power off the handheld and insert the existing RG34XX SP Android microSD card into a Windows PC reader.
-2. Place the matching partition images alongside the updater scripts in [`scripts/card-updaters/`](scripts/card-updaters/).
-3. Right-click `UPDATE-CARD-V45.cmd` (full `system` + `vendor` + `product` update) or `UPDATE-VENDOR-ONLY.cmd` (fast `vendor`-only patch) and select **Run as administrator**.
-4. Wait for read-back SHA-256 verification to report `SUCCESS`, safely eject the card, and boot.
+The Android kernel is retained deliberately because it already includes the
+RG28XX panel driver plus Android Binder, ashmem, and SELinux support. To test
+the KNULLI donor kernel instead, add `--use-donor-kernel` before the three
+paths. That mode is not the recommended first boot path.
 
----
+## Build with GitHub Actions
+
+The manual `Build RG28XX flashable image` workflow performs the same build on
+an Ubuntu GitHub-hosted runner and uploads the image, checksum, and manifest as
+a 14-day workflow artifact. It hardcodes the public V43 complete-image URL and
+its verified SHA-256, so no repository secrets are required.
+
+1. Open **Actions → Build RG28XX flashable image → Run workflow**.
+2. Leave donor-kernel mode disabled for the recommended Android-kernel build.
+3. Download the artifact from the completed workflow run.
+
+The build is manual only: it never mounts an image supplied by an untrusted
+pull request. The downloaded V43 image must match
+`67681fd18292427b829063b1fcc93f3c4b8fbe6948eed65a69ea6e9f30979e31`
+before the workflow proceeds.
+
+## Verify the source tree
+
+```bash
+python3 -m unittest discover -s tests -v
+python3 scripts/rg28xx_image.py validate-tree
+bash -n scripts/build_rg28xx_port.sh
+```
+
+The test suite covers Android boot v2 rebuilding and image IDs, exact GPT
+layout validation, RG28XX sunxi-package/DTB checks, FAT16 allocation and file
+growth, sparse gzip inflation, Android property patching, VINTF cleanup, and
+repository hardware invariants. The same checks run in GitHub Actions.
+
+## Flash and first boot
+
+1. Verify the generated SHA-256 file.
+2. Flash the `.img.gz` to a spare 16 GB or larger microSD with balenaEtcher,
+   Rufus, Raspberry Pi Imager, or `dd`/`gzip` on Linux.
+3. Insert it in TF1 and keep external power connected for the first boot.
+4. Allow the first-boot storage expansion to finish before powering off.
+5. Work through the hardware checklist in `PORTING_NOTES.md` before trusting
+   charging, thermals, suspend, or long sessions.
+
+If the unit shows no image, behaves thermally abnormally, or does not charge
+as expected, power it off and return to the untouched stock card. The RG28XX
+boots from removable storage, so a failed experimental image should be
+recoverable by swapping cards.
 
 ## Controls
 
-* **Menu (`M`):** Short press = Home; `M + B` = App Switcher.
-* **Menu + `X`:** Toggle **JoyMouse** virtual cursor (right stick moves pointer, left stick scrolls, `A` or `R1` left-clicks).
-* **Long-Press Power:** Power / Global Actions menu.
-* **RetroArch Hotkeys (with bundled config):** Hold `Select` + `Start` (twice) to quit, `Select + X` (or `L1 + R1 + Start + Select`) for Quick Menu, `Select + R1 / L1` to save/load state, `Select + Up / Down` to change slot.
+- Menu: Android Home / Andr36oid function key.
+- Power: Android power/global-actions behavior.
+- RetroArch hotkey: hold Select, then use Start to quit, X for the menu,
+  R1/L1 to save/load state, Up/Down to change slot, and R2 for fast-forward.
+- The controller profile intentionally has no L3/R3 or analog axes.
 
----
+The two RetroArch profiles cover both observed input names:
+`Anbernic RG28XX Controller` and the older Andr36oid compatibility name
+`ANBERNIC-keys`. The builder also stores clean copies in
+`/vendor/etc/rg28xx/retroarch/` inside the generated image.
 
-## Repository Layout
+## Repository layout
 
-* [`scripts/`](scripts/) — Reproducible Linux/WSL partition build, verification, image assembly, and compression pipeline.
-* [`scripts/card-updaters/`](scripts/card-updaters/) — SHA-256-verified in-place Windows SD card updaters, partition manifest, and checksums.
-* [`scripts/microg/`](scripts/microg/) — Optional `microG` installer and on-demand enable/disable toggle scripts.
-* [`configs/retroarch/`](configs/retroarch/) — RG34XX SP `ANBERNIC-keys` autoconfig and `retroarch.cfg`.
-* [`OPTIMIZATION_BRIEFING.md`](OPTIMIZATION_BRIEFING.md) — Full architectural audit, telemetry notes, and optimization breakdown.
-* [`patches/`](patches/) — Upstream standalone patch tooling preserved for compatibility with stock base cards.
+- `devices/rg28xx/` — files overlaid onto the Android vendor partition.
+- `configs/retroarch/` — RG28XX RetroArch autoconfiguration and defaults.
+- `scripts/rg28xx_image.py` — verified GPT, boot image, sunxi-package, FAT16,
+  property, and VINTF tooling.
+- `scripts/build_rg28xx_port.sh` — complete image builder.
+- `.github/workflows/build-rg28xx-image.yml` — manual flashable-image build and
+  artifact upload.
+- `tests/` — host-side regression tests.
+- `PORTING_NOTES.md` — hardware evidence, design decisions, donor hashes, and
+  real-device acceptance checklist.
+- `CREDITS.md` — complete project lineage, contributor acknowledgements, and
+  third-party ownership statement.
+- `patches/` and older RG34XX-named scripts — upstream source history. Do not
+  run the old in-place RG34XX card updaters against an RG28XX card.
 
----
+## Credits and license boundaries
 
-## Experimental — Use at Your Own Risk
+This port exists because of substantial work by many upstream developers and
+communities. See `CREDITS.md` for the full project lineage and acknowledgements.
+Credit and ownership remain with each upstream project; inclusion does not
+imply endorsement. Donor binaries and the Andr36oid base image are not
+redistributed in this source repository and retain their respective licenses.
 
-This is unofficial, experimental firmware provided as-is without warranty. Charging cutoff and thermal protection have not been independently validated on this Android port. Monitor charging and use a spare microSD card.
-
-## Credits and Upstream Sources
-
-* **[Andr36oid](https://github.com/andr36oid)** — Android 11 handheld base, Andr36oid Launcher, joyMouse, and controller/emulator framework (**itskenny0, turtleletortue, sonic011gamer, notime2d8**, and contributors).
-* **[icameronrb/RG34XXSP-Andr36oid](https://github.com/icameronrb/RG34XXSP-Andr36oid)** — Upstream RG34XX SP (H700) port, display adapter, storage resizer, hardware bring-up, and video allocator fix.
-* **[well83](https://github.com/well83)** — Allwinner H616/H700 Android donor components.
-* **[Anbernic](https://anbernic.com/)**, **AOSP**, **LineageOS**, **Linux**, **Allwinner**, **Arm**, and **Realtek**.
+This is unofficial experimental firmware, provided without warranty. Back up
+your data and use a spare card.

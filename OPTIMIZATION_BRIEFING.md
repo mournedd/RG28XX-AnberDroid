@@ -1,5 +1,9 @@
 # RG34XX SP Andr36oid (v43 / v44) — Performance-First Optimization & Debloat Briefing
 
+> **Historical source analysis:** this document describes the RG34XX SP base
+> that the port was derived from. It is not an RG28XX installation guide. See
+> `README.md` and `PORTING_NOTES.md` for the RG28XX build and hardware status.
+
 ## 1. Executive Summary & Architectural Audit
 
 By unpacking and inspecting the partition images of the **v43 complete release (`RG34XXSP-Andr36oid-Android11-v43-complete.img.gz`)**, the **v44 adaptive RAM patch (`RG34XXSP-v44-vendor.img`)**, and the upstream **Andr36oid common device tree (`andr36oid/android_device_gameconsole_common`)**, we mapped the exact architecture of this port.
