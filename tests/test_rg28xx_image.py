@@ -249,6 +249,19 @@ class LayoutAndPatchTests(unittest.TestCase):
     def test_repository_invariants(self) -> None:
         self.assertEqual(port.validate_tree(REPO_ROOT)["status"], "PASS")
 
+    def test_workflow_verifies_checksum_from_dist_directory(self) -> None:
+        workflow = (REPO_ROOT / ".github/workflows/build-rg28xx-image.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(
+            '(cd dist && sha256sum --check "${OUTPUT_NAME}.img.gz.sha256")',
+            workflow,
+        )
+        self.assertNotIn(
+            'sha256sum --check "dist/${OUTPUT_NAME}.img.gz.sha256"',
+            workflow,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

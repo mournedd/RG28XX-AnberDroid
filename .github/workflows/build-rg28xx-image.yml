@@ -98,7 +98,7 @@ jobs:
 
       - name: Verify build products
         run: |
-          sha256sum --check "dist/${OUTPUT_NAME}.img.gz.sha256"
+          (cd dist && sha256sum --check "${OUTPUT_NAME}.img.gz.sha256")
           python3 -m json.tool "dist/${OUTPUT_NAME}.manifest.json" >/dev/null
           test -s "dist/${OUTPUT_NAME}.img.gz"
 
