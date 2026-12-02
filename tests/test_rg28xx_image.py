@@ -262,6 +262,17 @@ class LayoutAndPatchTests(unittest.TestCase):
             workflow,
         )
 
+    def test_workflow_publishes_overwritable_prerelease(self) -> None:
+        workflow = (REPO_ROOT / ".github/workflows/build-rg28xx-image.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("contents: write", workflow)
+        self.assertIn("RELEASE_TAG: v1.0.0-alpha.1", workflow)
+        self.assertIn('git push --force origin "refs/tags/${RELEASE_TAG}"', workflow)
+        self.assertIn('gh release upload "$RELEASE_TAG" "${assets[@]}"', workflow)
+        self.assertIn("--clobber", workflow)
+        self.assertIn("--prerelease", workflow)
+
 
 if __name__ == "__main__":
     unittest.main()

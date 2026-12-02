@@ -12,7 +12,7 @@ on:
         type: boolean
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: rg28xx-image-${{ github.ref }}
@@ -27,6 +27,8 @@ jobs:
       BASE_IMAGE_URL: https://github.com/icameronrb/RG34XXSP-AnberDroid/releases/download/v43/RG34XXSP-Andr36oid-Android11-v43-complete.img.gz
       BASE_IMAGE_SHA256: 67681fd18292427b829063b1fcc93f3c4b8fbe6948eed65a69ea6e9f30979e31
       OUTPUT_NAME: RG28XX-Andr36oid-Android11-port-v1
+      RELEASE_TAG: v1.0.0-alpha.1
+      RELEASE_TITLE: RG28XX Andr36oid Android 11 Port v1 (Experimental)
 
     steps:
       - name: Check out port source
@@ -113,3 +115,35 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+
+      - name: Publish experimental prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          assets=(
+            "dist/${OUTPUT_NAME}.img.gz"
+            "dist/${OUTPUT_NAME}.img.gz.sha256"
+            "dist/${OUTPUT_NAME}.manifest.json"
+          )
+
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            git tag --force "$RELEASE_TAG" "$GITHUB_SHA"
+            git push --force origin "refs/tags/${RELEASE_TAG}"
+            gh release edit "$RELEASE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "$RELEASE_TITLE" \
+              --notes-file RELEASE_NOTES.md \
+              --prerelease \
+              --latest=false
+            gh release upload "$RELEASE_TAG" "${assets[@]}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber
+          else
+            gh release create "$RELEASE_TAG" "${assets[@]}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "$RELEASE_TITLE" \
+              --notes-file RELEASE_NOTES.md \
+              --prerelease
+          fi
