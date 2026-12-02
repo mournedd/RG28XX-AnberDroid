@@ -112,12 +112,27 @@ class DonorAndFatTests(unittest.TestCase):
 
     def test_fat16_replaces_only_same_size_files(self) -> None:
         fat = port.Fat16Image(bytes(self.make_fat16()))
+        self.assertEqual(fat.read_file("/BOOTLOGO.BMP"), b"old01")
+        self.assertEqual(fat.read_file("/BAT/BATTERY.BMP"), b"old02")
         fat.replace_same_size("/BOOTLOGO.BMP", b"new01")
         fat.replace_same_size("/BAT/BATTERY.BMP", b"new02")
         self.assertEqual(fat.data[1536:1541], b"new01")
         self.assertEqual(fat.data[2560:2565], b"new02")
         with self.assertRaises(port.PortError):
             fat.replace_same_size("/BOOTLOGO.BMP", b"wrong-size")
+
+    def test_bmp_rotation_is_reversible(self) -> None:
+        header = bytearray(54)
+        header[:2] = b"BM"
+        struct.pack_into("<I", header, 2, 70)
+        struct.pack_into("<I", header, 10, 54)
+        struct.pack_into("<I", header, 14, 40)
+        struct.pack_into("<iiHH", header, 18, 2, -2, 1, 32)
+        pixels = bytes(range(16))
+        original = bytes(header) + pixels
+        rotated = port.rotate_bmp_180(original)
+        self.assertEqual(rotated[54:], bytes((12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3)))
+        self.assertEqual(port.rotate_bmp_180(rotated), original)
 
     def test_fat16_allocates_clusters_when_file_grows(self) -> None:
         fat = port.Fat16Image(bytes(self.make_fat16()))
@@ -190,6 +205,7 @@ class LayoutAndPatchTests(unittest.TestCase):
             self.assertIn("ro.product.vendor.model=RG28XX", first)
             self.assertNotIn("ro.vendor.rg34xx", first)
             self.assertEqual(first.count("# RG28XX board port"), 1)
+            self.assertIn("ro.sf.hwrotation=90", first)
 
     def test_vintf_patch_is_idempotent(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -309,7 +325,9 @@ class LayoutAndPatchTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn("contents: write", workflow)
-        self.assertIn("RELEASE_TAG: v1.0.0-alpha.1", workflow)
+        self.assertIn("RELEASE_TAG: v1.0.0-alpha.2", workflow)
+        self.assertIn("baseos-rg28xx-1.5.4.img.zip", workflow)
+        self.assertNotIn("inputs.use_donor_kernel", workflow)
         self.assertIn('git push --force origin "refs/tags/${RELEASE_TAG}"', workflow)
         self.assertIn('gh release upload "$RELEASE_TAG" "${assets[@]}"', workflow)
         self.assertIn("--clobber", workflow)

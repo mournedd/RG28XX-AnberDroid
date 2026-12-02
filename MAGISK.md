@@ -8,8 +8,8 @@ is not redistributed by this repository; download it only from the
 
 Release assets:
 
-- `RG28XX-Andr36oid-Android11-port-v1.stock-boot.img`
-- `RG28XX-Andr36oid-Android11-port-v1.stock-boot.img.sha256`
+- `RG28XX-Andr36oid-Android11-port-v2.stock-boot.img`
+- `RG28XX-Andr36oid-Android11-port-v2.stock-boot.img.sha256`
 
 ## Patch a copy of the full image
 
@@ -20,14 +20,14 @@ Release assets:
 4. Decompress a copy of the RG28XX image and install the patched boot image:
 
 ```sh
-gzip -dk RG28XX-Andr36oid-Android11-port-v1.img.gz
+gzip -dk RG28XX-Andr36oid-Android11-port-v2.img.gz
 python3 scripts/rg28xx_image.py replace-boot \
-  RG28XX-Andr36oid-Android11-port-v1.img \
+  RG28XX-Andr36oid-Android11-port-v2.img \
   magisk_patched.img
-gzip -n -9 -c RG28XX-Andr36oid-Android11-port-v1.img \
-  > RG28XX-Andr36oid-Android11-port-v1-magisk.img.gz
-sha256sum RG28XX-Andr36oid-Android11-port-v1-magisk.img.gz \
-  > RG28XX-Andr36oid-Android11-port-v1-magisk.img.gz.sha256
+gzip -n -9 -c RG28XX-Andr36oid-Android11-port-v2.img \
+  > RG28XX-Andr36oid-Android11-port-v2-magisk.img.gz
+sha256sum RG28XX-Andr36oid-Android11-port-v2-magisk.img.gz \
+  > RG28XX-Andr36oid-Android11-port-v2-magisk.img.gz.sha256
 ```
 
 The `replace-boot` command validates the complete RG28XX GPT layout, Android

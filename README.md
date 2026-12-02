@@ -6,19 +6,23 @@ board-specific boot component, applies an RG28XX Android hardware overlay,
 removes services for hardware the RG28XX does not have, and emits a complete
 flashable image with a checksum and provenance manifest.
 
-Real-device acceptance testing is still required before this should be called
-a stable firmware release. Build and flash it only to a spare microSD card; do
-not overwrite a known-working card.
+The first physical-device test of alpha.1 reached the RG28XX display but showed
+the low-battery artwork and Android UI with the wrong rotation, then froze. Do
+not flash alpha.1. The alpha.2 builder replaces the mismatched RG34XX
+kernel/KNULLI-DTB combination with the matched RG28XX BaseOS 4.9 kernel and DTB,
+sets Android rotation to 90°, and rotates the battery artwork 180°. Alpha.2 still
+requires a fresh hardware test before it can be called stable. Use only a spare
+microSD card.
 
 ## What the port changes
 
 - Replaces boot0 and the Allwinner U-Boot package with RG28XX versions.
-- Extracts the RG28XX DTB from that package and rebuilds the Android boot v2
-  image around it.
-- Preserves the Android-tuned H700 kernel and Android U-Boot environment by
-  default. A donor-kernel mode exists, but is experimental.
-- Replaces the rotated 640×480 boot logo and 250×120 battery bitmap, safely
-  growing their FAT16 cluster chains for the larger RG28XX 32-bit images.
+- Extracts a matched RG28XX Linux 4.9 kernel and DTB from the stock BaseOS boot
+  partition, then rebuilds Android boot v2 around Andr36oid's Android ramdisk.
+- Preserves the Android U-Boot environment and verified load addresses.
+- Replaces the rotated 640×480 boot logo and installs a 180°-corrected 250×120
+  battery bitmap, safely growing their FAT16 cluster chains for the larger
+  RG28XX 32-bit images.
 - Installs RG28XX init, storage, memory, key-layout, feature, and identity
   configuration into Android's `system`, `vendor`, and `product` partitions.
 - Removes RG34XX SP lid, analog-stick, RTL8821CS Wi-Fi, and Bluetooth startup.
@@ -31,7 +35,7 @@ not overwrite a known-working card.
 - Adds opt-in RNDIS + ADB USB networking controlled from the launcher when
   Magisk root is available. ADB-only mode remains the safe default.
 - Uses a custom retro-dark RG28XX boot splash that visually hands off to the
-  launcher instead of showing the KNULLI donor artwork.
+  launcher instead of showing donor artwork.
 - Publishes the validated stock boot partition for Magisk patching and offline
   recovery; the distributed image itself remains unrooted.
 - Applies a fully guarded H700 performance profile: balanced ZRAM/LMK/KSM,
@@ -52,43 +56,42 @@ You need:
 - An Andr36oid complete `.img` or `.img.gz` using the expected eight-partition
   layout. The original V43 complete image and images produced by this
   repository's RG34XX tooling use that layout.
-- An RG28XX donor tree. The reference used for this port is
-  [`knulli-cfw/knulli-linux`](https://github.com/knulli-cfw/knulli-linux) at
-  commit `57afa662009641d181f57241bcc480119b131530`.
+- The RG28XX BaseOS 1.5.4 stock image from
+  [`pvaibhav/BaseOS`](https://github.com/pvaibhav/BaseOS/releases/tag/v1.5.4),
+  SHA-256 `da3cb4309ac77278dcda9978d713c9d239c0bb94b13cb2b4d4c325861a7a4aea`.
 - Enough temporary space for a sparse 12.1 GB logical image and its compressed
   output.
 - Java 17, Gradle 8.10.2 and Android SDK 35 to build RG28XX Home. GitHub Actions
   configures these automatically.
 
-Prepare the donor and run the builder:
+Extract the stock donor and run the builder:
 
 ```bash
-git clone --filter=blob:none https://github.com/knulli-cfw/knulli-linux.git
-git -C knulli-linux checkout 57afa662009641d181f57241bcc480119b131530
+unzip -p baseos-rg28xx-1.5.4.img.zip > baseos-rg28xx.img
 
 gradle -p launcher --no-daemon :app:assembleDebug :app:lintDebug
 
 sudo scripts/build_rg28xx_port.sh \
   --launcher-apk launcher/app/build/outputs/apk/debug/app-debug.apk \
   RG34XXSP-Andr36oid-Android11-v43-complete.img.gz \
-  knulli-linux \
-  RG28XX-Andr36oid-Android11-port-v1.img.gz
+  baseos-rg28xx.img \
+  RG28XX-Andr36oid-Android11-port-v2.img.gz
 ```
 
 The builder refuses an unexpected GPT layout or malformed donor, modifies a
 temporary image rather than the input, runs `e2fsck` on every changed ext4
 partition, and refuses to overwrite an existing output. It creates:
 
-- `RG28XX-Andr36oid-Android11-port-v1.img.gz`
-- `RG28XX-Andr36oid-Android11-port-v1.img.gz.sha256`
-- `RG28XX-Andr36oid-Android11-port-v1.manifest.json`
-- `RG28XX-Andr36oid-Android11-port-v1.stock-boot.img`
-- `RG28XX-Andr36oid-Android11-port-v1.stock-boot.img.sha256`
+- `RG28XX-Andr36oid-Android11-port-v2.img.gz`
+- `RG28XX-Andr36oid-Android11-port-v2.img.gz.sha256`
+- `RG28XX-Andr36oid-Android11-port-v2.manifest.json`
+- `RG28XX-Andr36oid-Android11-port-v2.stock-boot.img`
+- `RG28XX-Andr36oid-Android11-port-v2.stock-boot.img.sha256`
 
-The Android kernel is retained deliberately because it already includes the
-RG28XX panel driver plus Android Binder, ashmem, and SELinux support. To test
-the KNULLI donor kernel instead, add `--use-donor-kernel` before the three
-paths. That mode is not the recommended first boot path.
+The stock kernel is Linux 4.9.170 and contains Android Binder, ashmem, the
+RG28XX `fog_fj035fhd05_v1` panel driver, and the same boot load addresses as the
+Andr36oid base. The builder rejects a stock image that does not satisfy those
+checks.
 
 ## Build with GitHub Actions
 
@@ -99,8 +102,8 @@ It hardcodes the public V43 complete-image URL and its verified SHA-256, so no
 repository secrets are required.
 
 1. Open **Actions → Build RG28XX flashable image → Run workflow**.
-2. Leave donor-kernel mode disabled for the recommended Android-kernel build.
-3. Download the artifact from the completed workflow run.
+2. Start the workflow on `main`.
+3. Download the alpha.2 artifact from the completed workflow run.
 
 The build is manual only: it never mounts an image supplied by an untrusted
 pull request. The downloaded V43 image must match
@@ -125,9 +128,11 @@ repository hardware invariants. The same checks run in GitHub Actions.
 1. Verify the generated SHA-256 file.
 2. Flash the `.img.gz` to a spare 16 GB or larger microSD with balenaEtcher,
    Rufus, Raspberry Pi Imager, or `dd`/`gzip` on Linux.
-3. Insert it in TF1 and keep external power connected for the first boot.
-4. Allow the first-boot storage expansion to finish before powering off.
-5. Work through the hardware checklist in `PORTING_NOTES.md` before trusting
+3. Confirm the artifact is alpha.2 or newer; alpha.1 failed its first hardware
+   test.
+4. Insert it in TF1 and keep external power connected for the first boot.
+5. Allow the first-boot storage expansion to finish before powering off.
+6. Work through the hardware checklist in `PORTING_NOTES.md` before trusting
    charging, thermals, suspend, or long sessions.
 
 If the unit shows no image, behaves thermally abnormally, or does not charge

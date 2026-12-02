@@ -50,6 +50,14 @@ KNOWN_DONOR_HASHES = {
     "battery": "ad6cf8475773544e1c17607bc112d8e4792fff0e8287d9cbd71b05d6403882aa",
 }
 
+KNOWN_STOCK_HASHES = {
+    "boot0": "8d66e173337cb56efee600c0f840fd59832f2a359c287c7f12b4743d8035888b",
+    "boot_package": "5e786f05147e1550927a4ba87cd3add5a88eba71ee07ac60256a50ad4cf5ecf3",
+    "kernel": "6443a34f0ab563b0d91b3bf1e4865b1852ae139916294404c2aa50489a3eb958",
+    "dtb": "6660f087c3989d24a9df1a6cf5674f88d9855c573f7eea6c3812fde33c83717b",
+    "battery_source": "ad6cf8475773544e1c17607bc112d8e4792fff0e8287d9cbd71b05d6403882aa",
+}
+
 
 class PortError(RuntimeError):
     """Raised when an input fails a port safety check."""
@@ -219,17 +227,43 @@ class SunxiPackage:
             raise PortError("sunxi-package has no DTB item")
 
     def rg28xx_dtb(self) -> bytes:
-        dtb = self.items["dtb"]
-        if len(dtb) < 40 or dtb[:4] != b"\xd0\r\xfe\xed":
-            raise PortError("donor DTB has no flattened-device-tree header")
-        declared_size = struct.unpack_from(">I", dtb, 4)[0]
-        if declared_size != len(dtb):
-            raise PortError("donor DTB size does not match its header")
-        if b"Anbernic RG28XX" not in dtb:
-            raise PortError("donor DTB does not identify an Anbernic RG28XX")
-        if b"fog_fj035fhd05_v1" not in dtb:
-            raise PortError("donor DTB does not contain the RG28XX panel configuration")
-        return dtb
+        return validate_rg28xx_dtb(self.items["dtb"], require_model_name=True)
+
+
+def validate_rg28xx_dtb(
+    dtb: bytes, *, require_model_name: bool = False, allow_padding: bool = False
+) -> bytes:
+    if len(dtb) < 40 or dtb[:4] != b"\xd0\r\xfe\xed":
+        raise PortError("donor DTB has no flattened-device-tree header")
+    declared_size = struct.unpack_from(">I", dtb, 4)[0]
+    if declared_size > len(dtb) or (declared_size != len(dtb) and not allow_padding):
+        raise PortError("donor DTB size does not match its header")
+    payload = dtb[:declared_size]
+    if require_model_name and b"Anbernic RG28XX" not in payload:
+        raise PortError("donor DTB does not identify an Anbernic RG28XX")
+    if not require_model_name and not any(
+        marker in payload for marker in (b"Anbernic RG28XX", b"ANBERNIC-keys")
+    ):
+        raise PortError("stock DTB has no RG28XX board marker")
+    if b"fog_fj035fhd05_v1" not in payload:
+        raise PortError("donor DTB does not contain the RG28XX panel configuration")
+    return payload
+
+
+def validate_rg28xx_kernel(kernel: bytes) -> bytes:
+    try:
+        unpacked = gzip.decompress(kernel) if kernel.startswith(b"\x1f\x8b") else kernel
+    except (EOFError, OSError) as error:
+        raise PortError("stock RG28XX kernel is not valid gzip data") from error
+    required = (
+        b"binder.devices",
+        b"ashmem: initialized",
+        b"lcd_panel_fog_fj035fhd05_v1_init",
+    )
+    missing = [marker.decode("ascii") for marker in required if marker not in unpacked]
+    if missing:
+        raise PortError(f"stock RG28XX kernel lacks required support: {', '.join(missing)}")
+    return kernel
 
 
 def parse_gpt(stream) -> list[dict[str, object]]:
@@ -406,6 +440,16 @@ class Fat16Image:
             )
         self.replace_file(path, replacement)
 
+    def read_file(self, path: str) -> bytes:
+        first_cluster, size, _ = self._find_entry(path)
+        data = bytearray()
+        for cluster in self._cluster_chain(first_cluster):
+            offset = self._cluster_offset(cluster)
+            data.extend(self.data[offset : offset + self.cluster_size])
+        if len(data) < size:
+            raise PortError(f"{path} is truncated in the boot-resource image")
+        return bytes(data[:size])
+
     def _write_fat(self, cluster: int, value: int) -> None:
         for fat_index in range(self.fat_count):
             offset = (
@@ -514,36 +558,170 @@ def validate_bmp(
     return data
 
 
+def rotate_bmp_180(data: bytes) -> bytes:
+    """Rotate an uncompressed 24/32-bit BMP while preserving its header."""
+
+    if len(data) < 54 or data[:2] != b"BM":
+        raise PortError("cannot rotate data that is not a BMP image")
+    pixel_offset = struct.unpack_from("<I", data, 10)[0]
+    width, height, planes, bits = struct.unpack_from("<iiHH", data, 18)
+    compression = struct.unpack_from("<I", data, 30)[0]
+    if width <= 0 or height == 0 or planes != 1 or bits not in (24, 32) or compression != 0:
+        raise PortError("only uncompressed 24/32-bit BMP rotation is supported")
+    bytes_per_pixel = bits // 8
+    row_bytes = width * bytes_per_pixel
+    row_stride = align(row_bytes, 4)
+    rows = abs(height)
+    if pixel_offset + rows * row_stride > len(data):
+        raise PortError("BMP pixel array is truncated")
+
+    output = bytearray(data)
+    source_rows = [
+        data[pixel_offset + row * row_stride : pixel_offset + (row + 1) * row_stride]
+        for row in range(rows)
+    ]
+    for row in range(rows):
+        source = source_rows[rows - row - 1]
+        pixels = [
+            source[column : column + bytes_per_pixel]
+            for column in range(0, row_bytes, bytes_per_pixel)
+        ]
+        start = pixel_offset + row * row_stride
+        output[start : start + row_bytes] = b"".join(reversed(pixels))
+        output[start + row_bytes : start + row_stride] = source[row_bytes:row_stride]
+    return bytes(output)
+
+
+def _partition(partitions: list[dict[str, object]], name: str) -> dict[str, object]:
+    matches = [item for item in partitions if str(item["name"]).lower() == name.lower()]
+    if len(matches) != 1:
+        raise PortError(f"stock image must contain exactly one {name!r} partition")
+    return matches[0]
+
+
+def stock_donor(image_path: Path) -> dict[str, bytes]:
+    """Read a matched kernel/DTB/firmware set from an RG28XX stock image."""
+
+    with image_path.open("rb") as image:
+        partitions = parse_gpt(image)
+        resource = _partition(partitions, "boot-resource")
+        boot_partition = _partition(partitions, "boot")
+        if resource["bytes"] != RESOURCE_SIZE or boot_partition["bytes"] != BOOT_SIZE:
+            raise PortError("stock RG28XX boot-resource/boot sizes are unexpected")
+
+        image.seek(BOOT0_OFFSET)
+        boot0 = image.read(BOOT0_SIZE)
+        image.seek(BOOT_PACKAGE_OFFSET)
+        package_data = image.read(BOOT_PACKAGE_SIZE)
+        image.seek(int(resource["offset"]))
+        resource_data = image.read(int(resource["bytes"]))
+        image.seek(int(boot_partition["offset"]))
+        boot_data = image.read(int(boot_partition["bytes"]))
+
+    if len(boot0) != BOOT0_SIZE or len(package_data) != BOOT_PACKAGE_SIZE:
+        raise PortError("stock RG28XX image is truncated in its board firmware")
+    package = SunxiPackage(package_data)
+    validate_rg28xx_dtb(package.items["dtb"], allow_padding=True)
+    boot = BootImage(boot_data)
+    if boot.header_version != 2 or not boot.dtb:
+        raise PortError("stock RG28XX boot partition is not Android boot header v2")
+    kernel = validate_rg28xx_kernel(boot.kernel)
+    dtb = validate_rg28xx_dtb(boot.dtb)
+    resources = Fat16Image(resource_data)
+    battery_source = resources.read_file("/BAT/BATTERY.BMP")
+    if len(battery_source) < 54:
+        raise PortError("stock RG28XX battery bitmap is truncated")
+    width, height, planes, bits = struct.unpack_from("<iiHH", battery_source, 18)
+    if width != 250 or abs(height) != 120 or planes != 1 or bits != 32:
+        raise PortError("stock RG28XX battery bitmap must be 250x120 32-bit BMP")
+    return {
+        "boot0": boot0,
+        "boot_package": package_data,
+        "kernel": kernel,
+        "dtb": dtb,
+        "battery_source": battery_source,
+        "battery": rotate_bmp_180(battery_source),
+        "boot_header": bytes(boot.header),
+    }
+
+
 def prepare_board(
     image_path: Path,
-    donor_root: Path,
+    donor_root: Path | None = None,
+    stock_image: Path | None = None,
     use_donor_kernel: bool = False,
     bootlogo_path: Path | None = None,
 ) -> dict[str, object]:
-    paths = donor_paths(donor_root)
-    boot0 = paths["boot0"].read_bytes()
-    package_data = paths["boot_package"].read_bytes()
-    if len(boot0) != BOOT0_SIZE:
-        raise PortError(f"RG28XX boot0 must be {BOOT0_SIZE} bytes")
-    if len(package_data) != BOOT_PACKAGE_SIZE:
-        raise PortError(f"RG28XX boot package must be {BOOT_PACKAGE_SIZE} bytes")
-    package = SunxiPackage(package_data)
-    dtb = package.rg28xx_dtb()
-    selected_bootlogo = bootlogo_path if bootlogo_path is not None else paths["bootlogo"]
-    bootlogo = validate_bmp(selected_bootlogo, 640, 480, 32)
-    battery = validate_bmp(paths["battery"], 250, 120, 32)
+    if (donor_root is None) == (stock_image is None):
+        raise PortError("select exactly one RG28XX donor root or stock image")
 
-    donor_hashes = {
-        "boot0": sha256_bytes(boot0),
-        "boot_package": sha256_bytes(package_data),
-        "dtb": sha256_bytes(dtb),
-        "bootlogo": sha256_bytes(bootlogo),
-        "battery": sha256_bytes(battery),
-    }
-    recognized = {
-        key: donor_hashes[key] == KNOWN_DONOR_HASHES[key]
-        for key in ("boot0", "boot_package", "bootlogo", "battery")
-    }
+    stock = None
+    if stock_image is not None:
+        if use_donor_kernel:
+            raise PortError("--use-donor-kernel is only valid with the legacy KNULLI donor")
+        stock = stock_donor(stock_image)
+        boot0 = stock["boot0"]
+        package_data = stock["boot_package"]
+        dtb = stock["dtb"]
+        kernel = stock["kernel"]
+        battery = stock["battery"]
+        if bootlogo_path is None:
+            raise PortError("the stock-image path requires validated 640x480 boot artwork")
+        selected_bootlogo = bootlogo_path
+        kernel_source = "rg28xx-stock-baseos"
+        donor_kind = "matched-rg28xx-stock-image"
+        donor_hashes = {
+            "boot0": sha256_bytes(boot0),
+            "boot_package": sha256_bytes(package_data),
+            "kernel": sha256_bytes(kernel),
+            "dtb": sha256_bytes(dtb),
+            "battery_source": sha256_bytes(stock["battery_source"]),
+            "battery_installed": sha256_bytes(battery),
+        }
+        recognized = {
+            key: donor_hashes[key] == expected
+            for key, expected in KNOWN_STOCK_HASHES.items()
+        }
+    else:
+        assert donor_root is not None
+        paths = donor_paths(donor_root)
+        boot0 = paths["boot0"].read_bytes()
+        package_data = paths["boot_package"].read_bytes()
+        if len(boot0) != BOOT0_SIZE:
+            raise PortError(f"RG28XX boot0 must be {BOOT0_SIZE} bytes")
+        if len(package_data) != BOOT_PACKAGE_SIZE:
+            raise PortError(f"RG28XX boot package must be {BOOT_PACKAGE_SIZE} bytes")
+        package = SunxiPackage(package_data)
+        dtb = package.rg28xx_dtb()
+        selected_bootlogo = bootlogo_path if bootlogo_path is not None else paths["bootlogo"]
+        battery = validate_bmp(paths["battery"], 250, 120, 32)
+        kernel = (
+            paths["kernel"].read_bytes()
+            if use_donor_kernel and "kernel" in paths
+            else b""
+        )
+        if use_donor_kernel and not kernel:
+            raise PortError("--use-donor-kernel requires boot.img-zImage in the donor tree")
+        if use_donor_kernel:
+            validate_rg28xx_kernel(kernel)
+        kernel_source = "legacy-knulli-donor" if use_donor_kernel else "andr36oid-android-base"
+        donor_kind = "legacy-knulli-tree"
+        donor_hashes = {
+            "boot0": sha256_bytes(boot0),
+            "boot_package": sha256_bytes(package_data),
+            "dtb": sha256_bytes(dtb),
+            "battery": sha256_bytes(battery),
+        }
+        if use_donor_kernel:
+            donor_hashes["kernel"] = sha256_bytes(kernel)
+        recognized = {
+            key: donor_hashes[key] == KNOWN_DONOR_HASHES[key]
+            for key in donor_hashes
+            if key in KNOWN_DONOR_HASHES
+        }
+
+    bootlogo = validate_bmp(selected_bootlogo, 640, 480, 32)
+    donor_hashes["bootlogo"] = sha256_bytes(bootlogo)
 
     with image_path.open("r+b") as image:
         partitions = verify_android_layout(image)
@@ -556,16 +734,25 @@ def prepare_board(
         if base_boot.header_version != 2 or not base_boot.dtb:
             raise PortError("base Android boot image must use header v2 with a separate DTB")
         old_boot = base_boot.describe()
-        base_boot.dtb = dtb
-        if use_donor_kernel:
-            if "kernel" not in paths:
-                raise PortError("--use-donor-kernel requires boot.img-zImage in the donor tree")
-            kernel = paths["kernel"].read_bytes()
-            if b"binder.devices" not in kernel or b"ashmem: initialized" not in kernel:
-                raise PortError("donor kernel lacks required Android Binder/ashmem support")
+        if stock is not None:
+            for label, offset in (
+                ("kernel address", 12),
+                ("ramdisk address", 20),
+                ("second-stage address", 28),
+                ("tags address", 32),
+                ("page size", 36),
+            ):
+                stock_value = struct.unpack_from("<I", stock["boot_header"], offset)[0]
+                base_value = struct.unpack_from("<I", base_boot.header, offset)[0]
+                if stock_value != base_value:
+                    raise PortError(
+                        f"stock/base Android boot {label} differs: "
+                        f"{stock_value:#x} vs {base_value:#x}"
+                    )
             base_boot.kernel = kernel
-            donor_hashes["kernel"] = sha256_bytes(kernel)
-            recognized["kernel"] = donor_hashes["kernel"] == KNOWN_DONOR_HASHES["kernel"]
+        base_boot.dtb = dtb
+        if use_donor_kernel and stock is None:
+            base_boot.kernel = kernel
         new_boot_data = base_boot.build(BOOT_SIZE)
 
         image.seek(RESOURCE_OFFSET)
@@ -589,13 +776,17 @@ def prepare_board(
         "target": "Anbernic RG28XX",
         "image": str(image_path),
         "partitions": partitions,
-        "kernel_source": "rg28xx-donor" if use_donor_kernel else "andr36oid-android-base",
+        "donor_kind": donor_kind,
+        "kernel_source": kernel_source,
         "old_boot": old_boot,
         "new_boot": base_boot.describe(),
         "donor_hashes": donor_hashes,
         "recognized_reference_hashes": recognized,
         "bootlogo_source": selected_bootlogo.name,
+        "battery_rotation_degrees": 180 if stock is not None else 0,
+        "android_hwrotation": 90,
         "preserved_android_env_partition": True,
+        "preserved_android_ramdisk": True,
     }
 
 
@@ -619,7 +810,7 @@ PROPERTY_SETS = {
         "ro.product.vendor.name": "rg28xx",
         "ro.product.board": "rg28xx",
         "ro.vendor.rg28xx.port_revision": "1",
-        "ro.sf.hwrotation": "270",
+        "ro.sf.hwrotation": "90",
         "persist.logd.size": "262144",
         "ro.logd.size.stats": "65536",
     },
@@ -670,7 +861,7 @@ PROPERTY_SETS = {
         "ro.product.manufacturer": "Anbernic",
         "ro.product.model": "RG28XX",
         "ro.product.name": "rg28xx",
-        "ro.andr36oid.version": "rg28xx-port-v1",
+        "ro.andr36oid.version": "rg28xx-port-v2",
     },
 }
 
@@ -778,8 +969,10 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
         raise PortError("RetroArch fast-forward is not mapped to RG28XX R2")
 
     workflow = required[4].read_text(encoding="utf-8")
-    if "57afa662009641d181f57241bcc480119b131530" not in workflow:
-        raise PortError("GitHub image build does not pin the validated RG28XX donor")
+    if "da3cb4309ac77278dcda9978d713c9d239c0bb94b13cb2b4d4c325861a7a4aea" not in workflow:
+        raise PortError("GitHub image build does not pin the validated RG28XX stock donor")
+    if "pvaibhav/BaseOS/releases/download/v1.5.4" not in workflow:
+        raise PortError("GitHub image build is missing the matched RG28XX BaseOS image")
     if "scripts/build_rg28xx_port.sh" not in workflow or "actions/upload-artifact@v4" not in workflow:
         raise PortError("GitHub image build is missing the builder or artifact upload")
     if "67681fd18292427b829063b1fcc93f3c4b8fbe6948eed65a69ea6e9f30979e31" not in workflow:
@@ -787,7 +980,16 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
     if "icameronrb/RG34XXSP-AnberDroid/releases/download/v43" not in workflow:
         raise PortError("GitHub image build is missing the credited V43 release URL")
     credits = required[5].read_text(encoding="utf-8")
-    credit_markers = ("Andr36oid", "icameronrb", "KNULLI", "Mikhailzrick", "Batocera", "RetroArch")
+    credit_markers = (
+        "Andr36oid",
+        "icameronrb",
+        "BaseOS",
+        "pvaibhav",
+        "KNULLI",
+        "Mikhailzrick",
+        "Batocera",
+        "RetroArch",
+    )
     missing_credits = [marker for marker in credit_markers if marker not in credits]
     if missing_credits:
         raise PortError(f"credits are missing required upstreams: {', '.join(missing_credits)}")
@@ -846,7 +1048,13 @@ def command_inspect(args) -> dict[str, object]:
 
 
 def command_prepare(args) -> dict[str, object]:
-    result = prepare_board(args.image, args.donor_root, args.use_donor_kernel, args.bootlogo)
+    result = prepare_board(
+        args.image,
+        donor_root=args.donor_root,
+        stock_image=args.stock_image,
+        use_donor_kernel=args.use_donor_kernel,
+        bootlogo_path=args.bootlogo,
+    )
     if args.manifest:
         args.manifest.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     return result
@@ -937,7 +1145,9 @@ def build_parser() -> argparse.ArgumentParser:
         "prepare-board", help="replace board-specific boot data and RG28XX boot artwork"
     )
     prepare_parser.add_argument("--image", required=True, type=Path)
-    prepare_parser.add_argument("--donor-root", required=True, type=Path)
+    donor_group = prepare_parser.add_mutually_exclusive_group(required=True)
+    donor_group.add_argument("--stock-image", type=Path)
+    donor_group.add_argument("--donor-root", type=Path)
     prepare_parser.add_argument("--manifest", type=Path)
     prepare_parser.add_argument(
         "--bootlogo",
@@ -947,7 +1157,7 @@ def build_parser() -> argparse.ArgumentParser:
     prepare_parser.add_argument(
         "--use-donor-kernel",
         action="store_true",
-        help="replace the Android-tuned kernel as well as the DTB (experimental)",
+        help="legacy KNULLI mode: replace the Android kernel as well as the DTB",
     )
     prepare_parser.set_defaults(handler=command_prepare)
 

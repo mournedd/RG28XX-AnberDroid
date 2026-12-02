@@ -47,11 +47,12 @@ that an upstream author developed, tested, supports, or endorses this port.
 
 ## RG28XX board donor and Linux handheld ecosystem
 
+- **[BaseOS](https://github.com/pvaibhav/BaseOS)** and **pvaibhav** — provider
+  of the matched RG28XX Linux 4.9 kernel, DTB, boot firmware, and stock resource
+  image used by the alpha.2 hardware-correction build.
 - **[KNULLI](https://github.com/knulli-cfw/knulli-linux)** and all KNULLI
-  contributors — the validated RG28XX boot0, U-Boot package, device tree,
-  boot artwork, battery artwork, and optional kernel donor used by the builder.
-  This repository pins donor commit
-  `57afa662009641d181f57241bcc480119b131530` so the exact source is auditable.
+  contributors — the alpha.1 RG28XX board donor and continuing source for
+  auditable device enablement, input mapping, artwork, and hardware research.
 - **Mikhailzrick** — author identified by KNULLI git history for the exact
   RG28XX board and boot-package paths pinned by this port; also credited by
   KNULLI for RG28XX input mapping and other handheld improvements.
@@ -132,9 +133,9 @@ that an upstream author developed, tested, supports, or endorses this port.
 
 The source repository does not claim ownership of third-party firmware,
 applications, kernels, artwork, trademarks, or binaries. The Andr36oid V43
-image and KNULLI donor are obtained from their upstream projects at build time
-and must pass pinned integrity checks. Their original licenses and distribution
-conditions continue to apply.
+image and RG28XX BaseOS donor are obtained from their upstream projects at
+build time and must pass pinned integrity checks. Their original licenses and
+distribution conditions continue to apply.
 
 No ROM collection or commercial game content is included. Users are
 responsible for complying with applicable licenses and for using software and

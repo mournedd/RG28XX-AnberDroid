@@ -4,12 +4,6 @@ run-name: Build RG28XX image by @${{ github.actor }}
 
 on:
   workflow_dispatch:
-    inputs:
-      use_donor_kernel:
-        description: "Experimental: replace the Android kernel with the KNULLI donor kernel"
-        required: true
-        default: false
-        type: boolean
 
 permissions:
   contents: write
@@ -23,12 +17,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
-      DONOR_COMMIT: 57afa662009641d181f57241bcc480119b131530
       BASE_IMAGE_URL: https://github.com/icameronrb/RG34XXSP-AnberDroid/releases/download/v43/RG34XXSP-Andr36oid-Android11-v43-complete.img.gz
       BASE_IMAGE_SHA256: 67681fd18292427b829063b1fcc93f3c4b8fbe6948eed65a69ea6e9f30979e31
-      OUTPUT_NAME: RG28XX-Andr36oid-Android11-port-v1
-      RELEASE_TAG: v1.0.0-alpha.1
-      RELEASE_TITLE: RG28XX Andr36oid Android 11 Port v1 (Experimental)
+      STOCK_IMAGE_URL: https://github.com/pvaibhav/BaseOS/releases/download/v1.5.4/baseos-rg28xx-1.5.4.img.zip
+      STOCK_IMAGE_SHA256: da3cb4309ac77278dcda9978d713c9d239c0bb94b13cb2b4d4c325861a7a4aea
+      STOCK_IMAGE_BYTES: 1498415104
+      OUTPUT_NAME: RG28XX-Andr36oid-Android11-port-v2
+      RELEASE_TAG: v1.0.0-alpha.2
+      RELEASE_TITLE: RG28XX Andr36oid Android 11 Port v2 (Hardware Test)
 
     steps:
       - name: Check out port source
@@ -53,7 +49,7 @@ jobs:
       - name: Install image tools
         run: |
           sudo apt-get update
-          sudo apt-get install --yes e2fsprogs gzip util-linux
+          sudo apt-get install --yes e2fsprogs gzip unzip util-linux
 
       - name: Validate port source
         run: |
@@ -76,6 +72,14 @@ jobs:
             echo "The hardcoded base-image checksum is malformed." >&2
             exit 2
           fi
+          case "$STOCK_IMAGE_URL" in
+            https://*) ;;
+            *) echo "The RG28XX stock image URL must use HTTPS." >&2; exit 2 ;;
+          esac
+          if [[ ! "$STOCK_IMAGE_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo "The hardcoded RG28XX stock-image checksum is malformed." >&2
+            exit 2
+          fi
 
       - name: Download and verify base image
         run: |
@@ -88,30 +92,24 @@ jobs:
             "${BASE_IMAGE_SHA256,,}" \
             work/andr36oid-base.img.gz | sha256sum --check --strict
 
-      - name: Fetch pinned RG28XX donor files
+      - name: Download matched RG28XX stock boot donor
         run: |
-          git init work/knulli-linux
-          git -C work/knulli-linux remote add origin \
-            https://github.com/knulli-cfw/knulli-linux.git
-          git -C work/knulli-linux sparse-checkout init --cone
-          git -C work/knulli-linux sparse-checkout set \
-            board/allwinner/h700/rg28xx \
-            package/boot/uboot-h700/rg28xx/boot
-          git -C work/knulli-linux fetch --depth=1 origin "$DONOR_COMMIT"
-          git -C work/knulli-linux checkout --detach FETCH_HEAD
-          test "$(git -C work/knulli-linux rev-parse HEAD)" = "$DONOR_COMMIT"
+          curl --fail --show-error --silent --location \
+            --retry 3 --retry-all-errors \
+            "$STOCK_IMAGE_URL" \
+            --output work/rg28xx-stock.img.zip
+          printf '%s  %s\n' \
+            "${STOCK_IMAGE_SHA256,,}" \
+            work/rg28xx-stock.img.zip | sha256sum --check --strict
+          unzip -p work/rg28xx-stock.img.zip > work/rg28xx-stock.img
+          test "$(stat -c %s work/rg28xx-stock.img)" = "$STOCK_IMAGE_BYTES"
 
       - name: Build flashable RG28XX image
         run: |
-          args=()
-          if [[ "${{ inputs.use_donor_kernel }}" == "true" ]]; then
-            args+=(--use-donor-kernel)
-          fi
           sudo scripts/build_rg28xx_port.sh \
-            "${args[@]}" \
             --launcher-apk launcher/app/build/outputs/apk/debug/app-debug.apk \
             work/andr36oid-base.img.gz \
-            work/knulli-linux \
+            work/rg28xx-stock.img \
             "dist/${OUTPUT_NAME}.img.gz"
           sudo chown -R "$(id -u):$(id -g)" dist
 

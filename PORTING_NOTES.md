@@ -6,15 +6,17 @@ those credits.
 
 ## Status
 
-The host-side port and reproducible image builder are complete. The binary
-board patch was exercised against the real Andr36oid V43 boot/resource data
-and the pinned KNULLI RG28XX donor. All donor reference hashes matched, the
-Android boot image rebuilt successfully, and the preserved kernel/ramdisk
-hashes remained unchanged.
+Alpha.1 failed its first physical RG28XX test on 2 December 2026. The complete
+13+ GB image flashed successfully, the low-battery screen appeared with the
+wrong rotation, the panel was initially dark, and the later Android image was
+also rotated incorrectly before freezing. The tester could not progress.
 
-The remaining work is physical RG28XX acceptance testing. No repository-only
-test can establish panel rotation, audio routing, charging safety, thermals,
-or button semantics on a real unit.
+That build combined the RG34XX Android kernel with a KNULLI RG28XX DTB and used
+`ro.sf.hwrotation=270`. Alpha.2 removes that unsupported pairing: it installs
+the matched Linux 4.9 kernel and DTB from the RG28XX BaseOS 1.5.4 boot image,
+preserves Andr36oid's Android ramdisk, changes rotation to 90°, and rotates the
+battery bitmap 180°. This is a testable correction, not yet a successful boot
+claim.
 
 ## Hardware delta
 
@@ -22,7 +24,7 @@ or button semantics on a real unit.
 |---|---|---|
 | SoC | Allwinner H700 | Reuses the Android H700 kernel and userspace |
 | RAM | 1 GiB | Installs the bounded `1gb-rg28xx` ART heap profile |
-| Panel | 480×640 framebuffer, landscape 640×480 UI; `fog_fj035fhd05_v1` | Replaces both boot DTBs and sets `ro.sf.hwrotation=270` |
+| Panel | 480×640 framebuffer, landscape 640×480 UI; `fog_fj035fhd05_v1` | Uses the matched stock kernel/DTBs, sets `ro.sf.hwrotation=90`, and flips battery artwork 180° |
 | Controller | Digital D-pad, A/B/X/Y, L1/R1/L2/R2, Start/Select/Menu | Installs GPIO key layouts; removes stick/L3/R3 mappings |
 | Wireless | No built-in Wi-Fi or Bluetooth | Removes startup, VINTF, and advertised features |
 | Lid sensor | None | Removes the RG34XX SP Hall/lid service |
@@ -55,40 +57,37 @@ the display unavailable during the early boot stages.
 
 ## Donor provenance
 
-Reference tree:
+Matched stock source:
 
-- Repository: `https://github.com/knulli-cfw/knulli-linux.git`
-- Commit: `57afa662009641d181f57241bcc480119b131530`
+- Release: `https://github.com/pvaibhav/BaseOS/releases/tag/v1.5.4`
+- Asset: `baseos-rg28xx-1.5.4.img.zip`
+- Archive SHA-256: `da3cb4309ac77278dcda9978d713c9d239c0bb94b13cb2b4d4c325861a7a4aea`
 
 Validated SHA-256 values:
 
 | Item | SHA-256 |
 |---|---|
-| RG28XX boot0 | `5defacaa2840dd31271c02138357465a41cf412b8b6ccf88bc616296c8834d05` |
-| RG28XX sunxi-package | `afc87289b6b913fb95cc431657cb8c5496f13f0cf69b91e37f1f8d890de5735f` |
-| Extracted RG28XX DTB | `48bfb0879862e43c4c610eb8e523bd1e3e5b962e78b445d6ab20dd9aed6beae9` |
-| Optional donor kernel | `b94efb27b3252f0915a650aa7db8a0337f24b506be4882730961fc9633c1a884` |
-| 640×480 boot logo | `7907c80fa857a4c5ac05312f58e53ff094a37e038a99286decbf71e322eadd1d` |
-| 250×120 battery bitmap | `ad6cf8475773544e1c17607bc112d8e4792fff0e8287d9cbd71b05d6403882aa` |
+| RG28XX boot0 | `8d66e173337cb56efee600c0f840fd59832f2a359c287c7f12b4743d8035888b` |
+| RG28XX sunxi-package | `5e786f05147e1550927a4ba87cd3add5a88eba71ee07ac60256a50ad4cf5ecf3` |
+| RG28XX stock DTB | `6660f087c3989d24a9df1a6cf5674f88d9855c573f7eea6c3812fde33c83717b` |
+| RG28XX stock kernel | `6443a34f0ab563b0d91b3bf1e4865b1852ae139916294404c2aa50489a3eb958` |
+| Installed 640×480 boot logo | `21258bd8e65e9086f4ebdea43e2170f80e6ad65fce8d1f0b2de5d458f4d7d11f` |
+| Stock 250×120 battery bitmap | `ad6cf8475773544e1c17607bc112d8e4792fff0e8287d9cbd71b05d6403882aa` |
+| Installed 180°-rotated battery bitmap | `d8e015016621d75aa457467dca42f5d02b52a6983c69f11fb67cd0b1a45d8aea` |
 
 The tool accepts structurally valid RG28XX donors from later commits but marks
 whether the known reference hashes matched in the generated manifest.
 
 ## Kernel and environment decisions
 
-The default build keeps the Andr36oid kernel. The verified V43 kernel is Linux
-4.9.170, contains the RG28XX panel driver string, and includes Android Binder,
-ashmem, SELinux, GPIO input, and the expected Allwinner display/GPU support.
-Its SHA-256 is
-`1332da28ef5dd078963c98cc4e11de816b8fddc7c7b75dab93b79eda68d01bf0`.
+The alpha.1 assumption that the RG34XX kernel could safely consume the KNULLI
+RG28XX DTB is retired. The default build now uses the matched BaseOS RG28XX
+Linux 4.9.170 kernel and its boot-partition DTB. The kernel is gzip-wrapped and
+is validated after decompression for Android Binder, ashmem, and the
+`fog_fj035fhd05_v1` panel driver. Its load addresses match the Android base.
 
-The default build replaces only its separate DTB. It also preserves the
-Android U-Boot environment, because that environment selects Android's
-partition 5 root and `/init`. Importing the Linux donor environment would
-change the boot contract unnecessarily.
-
-The optional donor-kernel mode verifies Binder/ashmem evidence before writing
-the kernel, but it remains a fallback experiment rather than the first choice.
+The Android U-Boot environment and Andr36oid ramdisk remain unchanged, so the
+Android partition/root and `/init` contracts are preserved.
 
 ## Android userspace decisions
 
@@ -102,9 +101,8 @@ the kernel, but it remains a fallback experiment rather than the first choice.
 - Bluetooth and camera HAL declarations are removed from the VINTF manifest.
 - Wi-Fi, Bluetooth, camera, touchscreen, and multitouch permission features
   are removed and explicitly marked unavailable.
-- `ro.sf.hwrotation=270` is the evidence-based initial rotation. If the real
-  panel appears upside-down, change this to `90` and rebuild; do not rotate the
-  boot bitmaps, which already come from the RG28XX donor.
+- `ro.sf.hwrotation=90` and a 180° battery-artwork correction reflect the first
+  real-device result. Both still require confirmation on the alpha.2 retest.
 
 ## Automated validation completed
 
@@ -146,8 +144,8 @@ Use a spare card and record cold-boot and warm-reboot results.
 
 ## Known gaps before release
 
-- No physical RG28XX boot report yet.
-- Display rotation direction needs confirmation on the real panel.
+- Alpha.1 froze after reaching a rotated display; do not treat it as usable.
+- Alpha.2 matched-kernel boot and both rotation fixes need physical confirmation.
 - Audio, charging/cutoff, thermal policy, USB resume, TF2, HDMI, and long-run
   stability need hardware validation.
 - Built-in networking is unavailable by hardware design. USB networking is

@@ -4,13 +4,13 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: sudo scripts/build_rg28xx_port.sh --launcher-apk APK [--use-donor-kernel] BASE_IMAGE DONOR_ROOT OUTPUT.img.gz
+Usage: sudo scripts/build_rg28xx_port.sh --launcher-apk APK [--use-donor-kernel] BASE_IMAGE RG28XX_DONOR OUTPUT.img.gz
 
 BASE_IMAGE may be a raw .img or gzip-compressed .img.gz using the Andr36oid
-eight-partition layout. DONOR_ROOT may be a KNULLI source checkout or a flat
-directory containing boot0.img, boot_package.fex, bootlogo.bmp, and
-bat/battery.bmp. The Android-tuned kernel is preserved unless the experimental
---use-donor-kernel switch is supplied.
+eight-partition layout. RG28XX_DONOR should be an RG28XX stock raw image; this
+installs its matched boot0, U-Boot package, Linux 4.9 kernel and DTB while
+preserving Andr36oid's Android ramdisk. A KNULLI source directory remains
+supported only for legacy experiments; --use-donor-kernel applies only there.
 EOF
 }
 
@@ -47,7 +47,7 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 BASE_IMAGE="$(realpath "$1")"
-DONOR_ROOT="$(realpath "$2")"
+DONOR_SOURCE="$(realpath "$2")"
 OUTPUT="$(realpath -m "$3")"
 CHECKSUM_OUTPUT="${OUTPUT}.sha256"
 MANIFEST_OUTPUT="${OUTPUT%.img.gz}.manifest.json"
@@ -63,8 +63,8 @@ if [ ! -f "$BASE_IMAGE" ]; then
     echo "ERROR: base image does not exist: $BASE_IMAGE" >&2
     exit 2
 fi
-if [ ! -d "$DONOR_ROOT" ]; then
-    echo "ERROR: donor root does not exist: $DONOR_ROOT" >&2
+if [ ! -f "$DONOR_SOURCE" ] && [ ! -d "$DONOR_SOURCE" ]; then
+    echo "ERROR: RG28XX donor does not exist: $DONOR_SOURCE" >&2
     exit 2
 fi
 if [ -z "$LAUNCHER_APK" ] || [ ! -f "$LAUNCHER_APK" ]; then
@@ -160,18 +160,27 @@ check_ext4() {
     fi
 }
 
-echo "[1/7] Validating repository port files"
+echo "[1/8] Validating repository port files"
 python3 "$SCRIPT_DIR/rg28xx_image.py" validate-tree --repo-root "$REPO_ROOT" >/dev/null
 
-echo "[2/7] Inflating the base image as a sparse raw file"
+echo "[2/8] Inflating the base image as a sparse raw file"
 python3 "$SCRIPT_DIR/rg28xx_image.py" inflate-sparse "$BASE_IMAGE" "$RAW" >/dev/null
 
-echo "[3/7] Replacing RG28XX boot firmware, DTB, and boot artwork"
-PREPARE_ARGS=(prepare-board --image "$RAW" --donor-root "$DONOR_ROOT" --manifest "$BOARD_MANIFEST" --bootlogo "$BOOTLOGO")
-if [ "$USE_DONOR_KERNEL" = 1 ]; then PREPARE_ARGS+=(--use-donor-kernel); fi
+echo "[3/8] Installing matched RG28XX boot firmware, kernel, DTB, and artwork"
+PREPARE_ARGS=(prepare-board --image "$RAW" --manifest "$BOARD_MANIFEST" --bootlogo "$BOOTLOGO")
+if [ -f "$DONOR_SOURCE" ]; then
+    if [ "$USE_DONOR_KERNEL" = 1 ]; then
+        echo "ERROR: --use-donor-kernel is unnecessary with a matched stock image" >&2
+        exit 2
+    fi
+    PREPARE_ARGS+=(--stock-image "$DONOR_SOURCE")
+else
+    PREPARE_ARGS+=(--donor-root "$DONOR_SOURCE")
+    if [ "$USE_DONOR_KERNEL" = 1 ]; then PREPARE_ARGS+=(--use-donor-kernel); fi
+fi
 python3 "$SCRIPT_DIR/rg28xx_image.py" "${PREPARE_ARGS[@]}" >/dev/null
 
-echo "[4/7] Mounting Android system, vendor, and product"
+echo "[4/8] Mounting Android system, vendor, and product"
 mkdir -p "$MNT_SYSTEM" "$MNT_VENDOR" "$MNT_PRODUCT"
 LOOP_SYSTEM="$(losetup --find --show --offset 289406976 --sizelimit 2147483648 "$RAW")"
 LOOP_VENDOR="$(losetup --find --show --offset 2436890624 --sizelimit 536870912 "$RAW")"
