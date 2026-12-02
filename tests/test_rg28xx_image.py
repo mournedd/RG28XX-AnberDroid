@@ -324,6 +324,15 @@ class LayoutAndPatchTests(unittest.TestCase):
         self.assertIn('"dist/${OUTPUT_NAME}.stock-boot.img"', workflow)
         self.assertIn('"dist/${OUTPUT_NAME}.stock-boot.img.sha256"', workflow)
 
+    def test_launcher_uses_scoped_package_visibility(self) -> None:
+        manifest = (
+            REPO_ROOT / "launcher/app/src/main/AndroidManifest.xml"
+        ).read_text(encoding="utf-8")
+        self.assertIn("<queries>", manifest)
+        self.assertIn("android.intent.category.LAUNCHER", manifest)
+        self.assertIn("com.topjohnwu.magisk", manifest)
+        self.assertNotIn("QUERY_ALL_PACKAGES", manifest)
+
     def test_rg28xx_performance_profile_is_guarded_and_hardware_specific(self) -> None:
         performance = (
             REPO_ROOT / "devices/rg28xx/vendor/bin/rg28xx-performance.sh"
