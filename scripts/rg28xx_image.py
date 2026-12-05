@@ -502,6 +502,7 @@ def compact_userdata(image_path: Path, target_bytes: int) -> dict[str, object]:
             raise PortError("backup GPT header CRC mismatch")
 
     return {
+        "partitions": compact,
         "raw_image_bytes": total_bytes,
         "userdata_partition_bytes": target_bytes,
         "userdata_filesystem_bytes": filesystem_bytes,

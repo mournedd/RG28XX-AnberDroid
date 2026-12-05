@@ -246,6 +246,7 @@ class LayoutAndPatchTests(unittest.TestCase):
             result = port.compact_userdata(image_path, 512 * 1024 * 1024)
             self.assertEqual(result["raw_image_bytes"], 4_047_504_896)
             self.assertEqual(image_path.stat().st_size, 4_047_504_896)
+            self.assertEqual(result["partitions"][-1]["bytes"], 512 * 1024 * 1024)
             with image_path.open("rb") as image:
                 partitions = port.verify_android_layout(
                     image, allow_compact_userdata=True
