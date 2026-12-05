@@ -4,6 +4,7 @@ import gzip
 import hashlib
 import json
 from pathlib import Path
+import re
 import struct
 import sys
 import tempfile
@@ -68,6 +69,16 @@ class BootImageTests(unittest.TestCase):
 
 
 class DonorAndFatTests(unittest.TestCase):
+    @staticmethod
+    def finalize_package(package: bytearray, item_count: int) -> None:
+        struct.pack_into("<II", package, 0x20, item_count, len(package))
+        struct.pack_into("<I", package, 0x14, port.SunxiPackage.CHECKSUM_STAMP)
+        checksum = sum(
+            struct.unpack_from("<I", package, offset)[0]
+            for offset in range(0, len(package), 4)
+        ) & 0xFFFFFFFF
+        struct.pack_into("<I", package, 0x14, checksum)
+
     def test_sunxi_package_selects_rg28xx_dtb(self) -> None:
         marker = b"Anbernic RG28XX\0fog_fj035fhd05_v1\0"
         dtb = bytearray(64 + len(marker))
@@ -79,7 +90,33 @@ class DonorAndFatTests(unittest.TestCase):
         package[0x40:0x43] = b"dtb"
         struct.pack_into("<II", package, 0x80, 4096, len(dtb))
         package[4096 : 4096 + len(dtb)] = dtb
+        self.finalize_package(package, 1)
         self.assertEqual(port.SunxiPackage(bytes(package)).rg28xx_dtb(), bytes(dtb))
+
+    def test_sunxi_package_replaces_dtb_in_place(self) -> None:
+        def make_dtb(marker: bytes) -> bytes:
+            output = bytearray(64 + len(marker))
+            output[:4] = b"\xd0\r\xfe\xed"
+            struct.pack_into(">I", output, 4, len(output))
+            output[64:] = marker
+            return bytes(output)
+
+        old = make_dtb(b"Anbernic RG28XX\0fog_fj035fhd05_v1\0old")
+        new = make_dtb(b"Anbernic RG28XX\0fog_fj035fhd05_v1\0source-built")
+        package = bytearray(16384)
+        package[:13] = b"sunxi-package"
+        package[0x40:0x43] = b"dtb"
+        struct.pack_into("<II", package, 0x80, 4096, len(old))
+        package[0x40 + 0x170 : 0x45 + 0x170] = b"uboot"
+        struct.pack_into("<II", package, 0x80 + 0x170, 8192, 16)
+        package[4096 : 4096 + len(old)] = old
+        package[8192:8208] = b"firmware-remains"
+        self.finalize_package(package, 2)
+
+        replaced = port.SunxiPackage(bytes(package)).replace_dtb(new)
+        parsed = port.SunxiPackage(replaced)
+        self.assertEqual(parsed.rg28xx_dtb(), new)
+        self.assertEqual(parsed.items["uboot"], b"firmware-remains")
 
     def make_fat16(self) -> bytearray:
         image = bytearray(8 * 512)
@@ -190,6 +227,29 @@ class LayoutAndPatchTests(unittest.TestCase):
             with image_path.open("rb") as image:
                 partitions = port.verify_android_layout(image)
             self.assertEqual(partitions[-1]["name"], "userdata")
+
+    def test_compact_userdata_relocates_backup_gpt(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            image_path = Path(directory) / "compact.img"
+            self.write_gpt(image_path)
+            superblock = bytearray(1024)
+            struct.pack_into("<I", superblock, 0x04, (496 * 1024 * 1024) // 4096)
+            struct.pack_into("<I", superblock, 0x18, 2)
+            superblock[0x38:0x3A] = b"\x53\xef"
+            with image_path.open("r+b") as image:
+                image.seek(port.EXPECTED_PARTITIONS[-1][1] + 1024)
+                image.write(superblock)
+
+            result = port.compact_userdata(image_path, 512 * 1024 * 1024)
+            self.assertEqual(result["raw_image_bytes"], 4_047_520_256)
+            self.assertEqual(image_path.stat().st_size, 4_047_520_256)
+            with image_path.open("rb") as image:
+                partitions = port.verify_android_layout(
+                    image, allow_compact_userdata=True
+                )
+                image.seek(result["backup_gpt_lba"] * port.SECTOR_SIZE)
+                self.assertEqual(image.read(8), b"EFI PART")
+            self.assertEqual(partitions[-1]["bytes"], 512 * 1024 * 1024)
 
     def test_property_patch_is_idempotent(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -325,7 +385,7 @@ class LayoutAndPatchTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn("contents: write", workflow)
-        self.assertIn("RELEASE_TAG: v1.0.0-alpha.2", workflow)
+        self.assertIn("RELEASE_TAG: v1.0.0-alpha.3", workflow)
         self.assertIn("baseos-rg28xx-1.5.4.img.zip", workflow)
         self.assertNotIn("inputs.use_donor_kernel", workflow)
         self.assertIn('git push --force origin "refs/tags/${RELEASE_TAG}"', workflow)
@@ -339,8 +399,42 @@ class LayoutAndPatchTests(unittest.TestCase):
         )
         self.assertIn(":app:assembleDebug :app:lintDebug", workflow)
         self.assertIn("--launcher-apk launcher/app/build/outputs/apk/debug/app-debug.apk", workflow)
-        self.assertIn('"dist/${OUTPUT_NAME}.stock-boot.img"', workflow)
-        self.assertIn('"dist/${OUTPUT_NAME}.stock-boot.img.sha256"', workflow)
+        self.assertIn('${OUTPUT_NAME}.stock-boot.img.sha256', workflow)
+        self.assertIn('${OUTPUT_NAME}.magisk-boot.img.sha256', workflow)
+        self.assertIn('assets=(dist/*)', workflow)
+
+    def test_workflow_builds_kernel_dtb_and_mali_from_pinned_sources(self) -> None:
+        workflow = (REPO_ROOT / ".github/workflows/build-rg28xx-image.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("0cd0547ea405b84b5b60fbc92978ac1bc2b68055", workflow)
+        self.assertIn("0f40677ff8a4440af8e105b2be433b1aec0e04258cbc0c53c4f05f7c458698dd", workflow)
+        self.assertIn("scripts/build_rg28xx_kernel.sh", workflow)
+        self.assertIn("--kernel-image work/kernel/rg28xx-kernel.img.gz", workflow)
+        self.assertIn("--kernel-dtb work/kernel/rg28xx.dtb", workflow)
+        self.assertIn("--mali-module work/kernel/mali_kbase.ko", workflow)
+        self.assertIn("Magisk-v31.1.apk", workflow)
+        self.assertIn("4047520256", workflow)
+
+    def test_rg28xx_panel_stream_matches_documented_firmware_sequence(self) -> None:
+        source = (REPO_ROOT / "kernel/panel/rg28xx_panel.c").read_text(encoding="utf-8")
+        body = re.search(r"rg28xx_init_sequence\[\] = \{(.*?)\};", source, re.S)
+        self.assertIsNotNone(body)
+        values = []
+        for token in body.group(1).replace("\n", " ").split(","):
+            token = token.strip()
+            if not token:
+                continue
+            if token.startswith("RG28XX_DELAY"):
+                values.append(0x8000 | int(token.split("|")[1].strip()))
+            else:
+                values.append(int(token, 0))
+        encoded = b"".join(struct.pack("<H", value) for value in values)
+        self.assertEqual(len(values), 253)
+        self.assertEqual(
+            hashlib.sha256(encoded).hexdigest(),
+            "1c2f6d1950d9e850e28c69deb7489ed815f0e04fb8c68a2e0ede32774df95c8a",
+        )
 
     def test_launcher_uses_scoped_package_visibility(self) -> None:
         manifest = (

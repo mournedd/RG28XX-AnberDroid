@@ -139,11 +139,16 @@ tune_cpu() {
 }
 
 tune_gpu() {
+    requested="${1:-balanced}"
     for devfreq in /sys/class/devfreq/*; do
         [ -d "$devfreq" ] || continue
         name="$(basename "$devfreq" | tr '[:upper:]' '[:lower:]')"
         case "$name" in *mali*|*gpu*) ;; *) continue ;; esac
-        governor="$(choose_word "$devfreq/available_governors" simple_ondemand schedutil performance 2>/dev/null || true)"
+        if [ "$requested" = performance ]; then
+            governor="$(choose_word "$devfreq/available_governors" performance simple_ondemand schedutil 2>/dev/null || true)"
+        else
+            governor="$(choose_word "$devfreq/available_governors" simple_ondemand schedutil performance 2>/dev/null || true)"
+        fi
         [ -z "$governor" ] || write_if "$devfreq/governor" "$governor"
 
         if [ -r "$devfreq/available_frequencies" ]; then
@@ -159,6 +164,44 @@ tune_gpu() {
             [ "$maximum" -eq 0 ] || write_if "$devfreq/max_freq" "$maximum"
         fi
     done
+}
+
+hottest_temperature() {
+    hottest=0
+    for zone in /sys/class/thermal/thermal_zone*; do
+        [ -r "$zone/temp" ] || continue
+        temperature="$(cat "$zone/temp" 2>/dev/null)"
+        case "$temperature" in ''|*[!0-9]*) continue ;; esac
+        [ "$temperature" -le "$hottest" ] || hottest=$temperature
+    done
+    printf '%s\n' "$hottest"
+}
+
+set_balanced_mode() {
+    rm -f /data/local/rg28xx-game-boost
+    set_cpu_governor schedutil
+    tune_gpu balanced
+    setprop vendor.rg28xx.performance.mode balanced 2>/dev/null || true
+    say "Balanced performance mode selected"
+}
+
+set_boost_mode() {
+    hottest="$(hottest_temperature)"
+    if [ "$hottest" -ge 75000 ]; then
+        set_cpu_governor schedutil
+        tune_gpu balanced
+        setprop vendor.rg28xx.performance.mode thermal-guard 2>/dev/null || true
+        echo "Boost refused: device temperature is ${hottest}mC"
+        return 1
+    fi
+    mkdir -p /data/local
+    : > /data/local/rg28xx-game-boost
+    chmod 0600 /data/local/rg28xx-game-boost
+    set_cpu_governor performance
+    tune_gpu performance
+    setprop vendor.rg28xx.performance.mode boost 2>/dev/null || true
+    echo "Game boost enabled"
+    say "Game boost enabled using advertised governors"
 }
 
 check_thermal() {
@@ -197,11 +240,37 @@ case "${1:-apply}" in
         tune_memory
         tune_storage
         tune_cpu
-        tune_gpu
+        tune_gpu balanced
         tune_kernel_overhead
         check_thermal
+        if [ -f /data/local/rg28xx-game-boost ]; then
+            set_boost_mode || true
+        else
+            setprop vendor.rg28xx.performance.mode balanced 2>/dev/null || true
+        fi
         setprop vendor.rg28xx.performance.ready 1 2>/dev/null || true
         say "Guarded H700 performance profile applied"
+        ;;
+    balanced)
+        set_balanced_mode
+        echo "Balanced mode enabled"
+        ;;
+    boost)
+        set_boost_mode
+        ;;
+    toggle)
+        if [ -f /data/local/rg28xx-game-boost ]; then
+            set_balanced_mode
+            echo "Game boost disabled"
+        else
+            set_boost_mode
+        fi
+        ;;
+    status)
+        mode="$(getprop vendor.rg28xx.performance.mode 2>/dev/null)"
+        [ -n "$mode" ] || mode=balanced
+        echo "Performance mode: $mode"
+        echo "Hottest zone: $(hottest_temperature)mC"
         ;;
     report)
         echo "MemTotal: $(awk '/^MemTotal:/ {print $2 " " $3}' /proc/meminfo 2>/dev/null)"
@@ -209,7 +278,7 @@ case "${1:-apply}" in
         echo "USB: $(getprop sys.usb.config)"
         ;;
     *)
-        echo "usage: $0 {apply|report}" >&2
+        echo "usage: $0 {apply|balanced|boost|toggle|status|report}" >&2
         exit 2
         ;;
 esac

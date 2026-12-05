@@ -43,12 +43,13 @@ final class ConsoleHomeView extends View {
     private static final int GOOD = Color.rgb(112, 218, 152);
 
     private static final String[] QUICK_TITLES = {
-            "USB NETWORK", "ANDROID SETTINGS", "MAGISK", "RECOVERY CENTER",
-            "REFRESH LIBRARY", "ORIGINAL HOME"
+            "USB NETWORK", "GAME BOOST", "ANDROID SETTINGS", "MAGISK",
+            "RECOVERY CENTER", "ORIGINAL HOME"
     };
     private static final String[] QUICK_SUBTITLES = {
-            "RNDIS + ADB over USB", "System and device controls", "Root manager and modules",
-            "Diagnostics and repair", "Rescan installed apps", "Emergency launcher fallback"
+            "RNDIS + ADB over USB", "Safe advertised CPU/GPU governors",
+            "System and device controls", "Root manager and modules",
+            "Diagnostics and repair", "Emergency launcher fallback"
     };
     private static final String[] RECOVERY_TITLES = {
             "EXPORT DIAGNOSTICS", "RESTART SYSTEM UI", "ORIGINAL HOME",
@@ -433,18 +434,17 @@ final class ConsoleHomeView extends View {
                 runRoot("toggle", "Switching USB network…");
                 break;
             case 1:
-                bridge.openAndroidSettings();
+                runRoot("boost", "Toggling guarded game boost…");
                 break;
             case 2:
-                if (!bridge.openMagisk()) showToast("Magisk Manager is not installed");
+                bridge.openAndroidSettings();
                 break;
             case 3:
-                screen = Screen.RECOVERY;
-                selectedAction = 0;
+                if (!bridge.openMagisk()) showToast("Magisk Manager is not installed");
                 break;
             case 4:
-                activity.loadApplications();
-                showToast("Refreshing app library…");
+                screen = Screen.RECOVERY;
+                selectedAction = 0;
                 break;
             case 5:
                 confirmThenRun("fallback-home", "Press A again for original home");

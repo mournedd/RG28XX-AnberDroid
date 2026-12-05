@@ -12,19 +12,18 @@ wrong rotation, the panel was initially dark, and the later Android image was
 also rotated incorrectly before freezing. The tester could not progress.
 
 That build combined the RG34XX Android kernel with a KNULLI RG28XX DTB and used
-`ro.sf.hwrotation=270`. Alpha.2 removes that unsupported pairing: it installs
-the matched Linux 4.9 kernel and DTB from the RG28XX BaseOS 1.5.4 boot image,
-preserves Andr36oid's Android ramdisk, changes rotation to 90°, and rotates the
-battery bitmap 180°. This is a testable correction, not yet a successful boot
-claim.
+`ro.sf.hwrotation=270`. Alpha.3 removes donor kernel/DTB use: it builds the H700
+Android kernel from pinned public source, adds the missing RG28XX panel driver,
+compiles the RG28XX DTS, and builds the matching Mali module. It preserves the
+alpha.2 rotation corrections. This is testable, not a successful-boot claim.
 
 ## Hardware delta
 
 | Area | RG28XX target | Port behavior |
 |---|---|---|
-| SoC | Allwinner H700 | Reuses the Android H700 kernel and userspace |
+| SoC | Allwinner H700 | Builds the Android H700 4.9 kernel from pinned source |
 | RAM | 1 GiB | Installs the bounded `1gb-rg28xx` ART heap profile |
-| Panel | 480×640 framebuffer, landscape 640×480 UI; `fog_fj035fhd05_v1` | Uses the matched stock kernel/DTBs, sets `ro.sf.hwrotation=90`, and flips battery artwork 180° |
+| Panel | 480×640 framebuffer, landscape 640×480 UI; `fog_fj035fhd05_v1` | Adds the BSP panel driver, compiles both DTB copies, sets `ro.sf.hwrotation=90`, and flips battery artwork 180° |
 | Controller | Digital D-pad, A/B/X/Y, L1/R1/L2/R2, Start/Select/Menu | Installs GPIO key layouts; removes stick/L3/R3 mappings |
 | Wireless | No built-in Wi-Fi or Bluetooth | Removes startup, VINTF, and advertised features |
 | Lid sensor | None | Removes the RG34XX SP Hall/lid service |
@@ -44,7 +43,7 @@ The builder accepts only this GPT geometry:
 | rootfs | 289,406,976 | 2,147,483,648 | `/system` |
 | appfs | 2,436,890,624 | 536,870,912 | `/vendor` |
 | UDISK | 2,973,761,536 | 536,870,912 | `/product` |
-| userdata | 3,510,632,448 | 8,589,934,592 | `/data` before first-boot growth |
+| userdata | 3,510,632,448 | 536,870,912 in release seed | `/data`, expanded to the card on first boot |
 
 The board firmware lives outside those partitions:
 
@@ -55,7 +54,22 @@ The RG28XX DTB exists inside the U-Boot package and separately in the Android
 boot v2 image. Both locations matter: changing only the Android DTB can leave
 the display unavailable during the early boot stages.
 
-## Donor provenance
+The compact image ends after its relocated backup GPT at byte `4,047,520,256`.
+
+## Source and firmware provenance
+
+Source-built kernel inputs:
+
+- Kernel: `orangepi-xunlong/linux-orangepi`, commit
+  `0cd0547ea405b84b5b60fbc92978ac1bc2b68055`
+- Defconfig: `sun50iw9p1smp_h700_android_defconfig`
+- Toolchain: Linaro GCC 5.3.1-2016.05, archive SHA-256
+  `1941dcf6229d6706bcb89b7976d5d43d170efdd17c27d5fe1738e7ecf22adc37`
+- RG28XX DTS source: `knulli-cfw/knulli-linux`, commit
+  `57afa662009641d181f57241bcc480119b131530`, source SHA-256
+  `0f40677ff8a4440af8e105b2be433b1aec0e04258cbc0c53c4f05f7c458698dd`
+
+Boot0, U-Boot and battery-artwork firmware source:
 
 Matched stock source:
 
@@ -80,11 +94,12 @@ whether the known reference hashes matched in the generated manifest.
 
 ## Kernel and environment decisions
 
-The alpha.1 assumption that the RG34XX kernel could safely consume the KNULLI
-RG28XX DTB is retired. The default build now uses the matched BaseOS RG28XX
-Linux 4.9.170 kernel and its boot-partition DTB. The kernel is gzip-wrapped and
-is validated after decompression for Android Binder, ashmem, and the
-`fog_fj035fhd05_v1` panel driver. Its load addresses match the Android base.
+The alpha.1 assumption that the RG34XX kernel could safely consume an RG28XX
+DTB is retired. Alpha.3 builds Linux 4.9.170 from the public H700 Android BSP
+and applies the repository panel patch. The gzip-wrapped kernel is validated
+for Android Binder, ashmem and `lcd_panel_fog_fj035fhd05_v1_init`. The RG28XX
+DTB is compiled from source and installed into both boot consumers. The
+Mali-G31 module is built in the same tree so MODVERSIONS CRCs match.
 
 The Android U-Boot environment and Andr36oid ramdisk remain unchanged, so the
 Android partition/root and `/init` contracts are preserved.
@@ -102,7 +117,7 @@ Android partition/root and `/init` contracts are preserved.
 - Wi-Fi, Bluetooth, camera, touchscreen, and multitouch permission features
   are removed and explicitly marked unavailable.
 - `ro.sf.hwrotation=90` and a 180° battery-artwork correction reflect the first
-  real-device result. Both still require confirmation on the alpha.2 retest.
+  real-device result. Both still require confirmation on the alpha.3 retest.
 
 ## Automated validation completed
 
@@ -116,8 +131,9 @@ Android partition/root and `/init` contracts are preserved.
 - Sparse gzip input handling.
 - Shell syntax, Python compilation, XML parsing, and RG28XX repository
   invariants in CI.
-- Real Andr36oid board-layer test: preserved kernel and ramdisk, replaced DTB,
-  and matched all pinned RG28XX donor hashes.
+- Kernel patch applicability, pinned source/toolchain/DTS checks, source artifact
+  marker validation, Mali architecture validation and source-build provenance.
+- Compact primary/backup GPT regeneration and 512 MiB userdata bounds.
 
 ## Physical-device acceptance checklist
 
@@ -145,7 +161,8 @@ Use a spare card and record cold-boot and warm-reboot results.
 ## Known gaps before release
 
 - Alpha.1 froze after reaching a rotated display; do not treat it as usable.
-- Alpha.2 matched-kernel boot and both rotation fixes need physical confirmation.
+- Alpha.3 source-built kernel/panel/DTB path and rotation fixes need physical
+  confirmation.
 - Audio, charging/cutoff, thermal policy, USB resume, TF2, HDMI, and long-run
   stability need hardware validation.
 - Built-in networking is unavailable by hardware design. USB networking is

@@ -15,6 +15,9 @@ Implemented profiles:
 - Advertised microSD scheduler selection and 512 KiB read-ahead.
 - Advertised CPU/GPU governors and frequency bounds; all four A53 cores remain
   online when their `online` nodes are available.
+- Persistent **Game Boost** available from RG28XX Home. It selects only
+  advertised `performance` governors, never changes clock tables or voltages,
+  and refuses activation when any thermal zone is at or above 75°C.
 - Read-only thermal observation with a hot-boot schedutil fallback. Trip points,
   cooling devices and shutdown protections are never changed.
 - Weekly guarded fstrim for mounted `/data` and `/cache` filesystems.
@@ -23,3 +26,7 @@ Implemented profiles:
 
 The profile intentionally excludes touch boost, modem, Wi-Fi/Bluetooth tuning,
 GPU/CPU overclocking, undervolting and panel rotation changes.
+
+Root-shell controls are `rg28xx-performance.sh balanced`, `boost`, `toggle`,
+`status`, and `report`. Boot-time `apply` restores the last selected mode while
+keeping the kernel thermal framework in control.

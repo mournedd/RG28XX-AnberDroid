@@ -13,6 +13,9 @@ case "${1:-}" in
     reset-usb)
         exec /vendor/bin/rg28xx-usb-network.sh reset
         ;;
+    boost)
+        exec /vendor/bin/rg28xx-performance.sh toggle
+        ;;
     diagnostics)
         stamp="$(date +%Y%m%d-%H%M%S)"
         directory=/sdcard/RG28XX-Recovery
@@ -73,7 +76,7 @@ case "${1:-}" in
         setprop sys.powerctl shutdown
         ;;
     *)
-        echo "usage: $0 {toggle|reset-usb|diagnostics|restart-ui|fallback-home|reboot|poweroff}" >&2
+        echo "usage: $0 {toggle|reset-usb|boost|diagnostics|restart-ui|fallback-home|reboot|poweroff}" >&2
         exit 2
         ;;
 esac

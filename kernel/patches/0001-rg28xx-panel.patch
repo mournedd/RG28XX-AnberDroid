@@ -1,0 +1,35 @@
+diff --git a/drivers/video/fbdev/sunxi/disp2/disp/Makefile b/drivers/video/fbdev/sunxi/disp2/disp/Makefile
+index 19247fd..14dac6c 100644
+--- a/drivers/video/fbdev/sunxi/disp2/disp/Makefile
++++ b/drivers/video/fbdev/sunxi/disp2/disp/Makefile
+@@ -26,5 +26,5 @@ disp-objs += lcd/panels.o lcd/lcd_source.o lcd/default_panel.o \
+ 		lcd/cpu_gg1p4062utsw.o lcd/ls029b3sx02.o \
+ 		lcd/he0801a068.o lcd/inet_dsi_panel.o lcd/lq101r1sx03.o  \
+ 		lcd/WilliamLcd.o lcd/fx070.o lcd/FX070_DHM18BOEL2_1024X600.o \
+-		lcd/bp101wx1-206.o
++		lcd/bp101wx1-206.o lcd/rg28xx_panel.o
+ disp-objs += $(obj_low)
+diff --git a/drivers/video/fbdev/sunxi/disp2/disp/lcd/panels.c b/drivers/video/fbdev/sunxi/disp2/disp/lcd/panels.c
+index 71d5fe0..6bacd0c 100644
+--- a/drivers/video/fbdev/sunxi/disp2/disp/lcd/panels.c
++++ b/drivers/video/fbdev/sunxi/disp2/disp/lcd/panels.c
+@@ -16,6 +16,7 @@ struct __lcd_panel *panel_array[] = {
+ #ifdef CONFIG_EINK_PANEL_USED
+ 	&default_eink,
+ #endif
++	&rg28xx_panel,
+ 	&default_panel,
+ 	&lt070me05000_panel,
+ 	&wtq05027d01_panel,
+diff --git a/drivers/video/fbdev/sunxi/disp2/disp/lcd/panels.h b/drivers/video/fbdev/sunxi/disp2/disp/lcd/panels.h
+index 8240a80..dc70a21 100644
+--- a/drivers/video/fbdev/sunxi/disp2/disp/lcd/panels.h
++++ b/drivers/video/fbdev/sunxi/disp2/disp/lcd/panels.h
+@@ -76,6 +76,7 @@ extern int sunxi_disp_get_source_ops(struct sunxi_disp_source_ops *src_ops);
+ int lcd_init(void);
+ 
+ extern struct __lcd_panel default_eink;
++extern struct __lcd_panel rg28xx_panel;
+ extern struct __lcd_panel default_panel;
+ extern struct __lcd_panel lt070me05000_panel;
+ extern struct __lcd_panel wtq05027d01_panel;

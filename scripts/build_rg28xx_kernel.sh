@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# Build the RG28XX Android kernel, matching Mali module, and DTB from source.
+set -euo pipefail
+
+usage() {
+    echo "usage: $0 KERNEL_SOURCE TOOLCHAIN_PREFIX RG28XX_DTS OUTPUT_DIR" >&2
+    exit 2
+}
+
+[ "$#" -eq 4 ] || usage
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+KERNEL_SOURCE="$(realpath "$1")"
+TOOLCHAIN_PREFIX="$(realpath "$2")"
+DTS_SOURCE="$(realpath "$3")"
+OUTPUT_DIR="$(realpath -m "$4")"
+EXPECTED_COMMIT=0cd0547ea405b84b5b60fbc92978ac1bc2b68055
+EXPECTED_DTS_SHA256=0f40677ff8a4440af8e105b2be433b1aec0e04258cbc0c53c4f05f7c458698dd
+
+[ -d "$KERNEL_SOURCE/.git" ] || { echo "ERROR: kernel source is not a Git checkout" >&2; exit 2; }
+[ -x "${TOOLCHAIN_PREFIX}gcc" ] || { echo "ERROR: cross compiler not found: ${TOOLCHAIN_PREFIX}gcc" >&2; exit 2; }
+[ -f "$DTS_SOURCE" ] || { echo "ERROR: RG28XX DTS not found: $DTS_SOURCE" >&2; exit 2; }
+[ "$(git -C "$KERNEL_SOURCE" rev-parse HEAD)" = "$EXPECTED_COMMIT" ] || {
+    echo "ERROR: kernel checkout is not the reviewed H700 source commit" >&2
+    exit 2
+}
+printf '%s  %s\n' "$EXPECTED_DTS_SHA256" "$DTS_SOURCE" | sha256sum --check --strict
+case "$("${TOOLCHAIN_PREFIX}gcc" -dumpversion)" in
+    5.3.1) ;;
+    *) echo "ERROR: RG28XX kernel requires the pinned Linaro GCC 5.3.1 toolchain" >&2; exit 2 ;;
+esac
+
+PANEL_DIR="$KERNEL_SOURCE/drivers/video/fbdev/sunxi/disp2/disp/lcd"
+install -m 0644 "$REPO_ROOT/kernel/panel/rg28xx_panel.c" "$PANEL_DIR/rg28xx_panel.c"
+install -m 0644 "$REPO_ROOT/kernel/panel/rg28xx_panel.h" "$PANEL_DIR/rg28xx_panel.h"
+patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0001-rg28xx-panel.patch"
+
+export ARCH=arm64
+export CROSS_COMPILE="$TOOLCHAIN_PREFIX"
+make -C "$KERNEL_SOURCE" sun50iw9p1smp_h700_android_defconfig
+
+for required in \
+    CONFIG_ANDROID_BINDER_IPC=y \
+    CONFIG_ASHMEM=y \
+    CONFIG_ZRAM=y \
+    CONFIG_MODVERSIONS=y \
+    'CONFIG_SUNXI_GPU_TYPE="mali-g31"'
+do
+    grep -Fqx "$required" "$KERNEL_SOURCE/.config" || {
+        echo "ERROR: H700 Android defconfig is missing $required" >&2
+        exit 1
+    }
+done
+
+make -C "$KERNEL_SOURCE" -j"$(nproc)" Image modules_prepare
+
+MODULE_DIR="$KERNEL_SOURCE/output/lib/modules/4.9.170"
+mkdir -p "$MODULE_DIR"
+make -C "$KERNEL_SOURCE/modules/gpu" \
+    LICHEE_MOD_DIR="$MODULE_DIR" \
+    LICHEE_KDIR="$KERNEL_SOURCE"
+
+mkdir -p "$OUTPUT_DIR"
+gzip -n -9 -c "$KERNEL_SOURCE/arch/arm64/boot/Image" > "$OUTPUT_DIR/rg28xx-kernel.img.gz"
+"$KERNEL_SOURCE/scripts/dtc/dtc" -I dts -O dtb \
+    -o "$OUTPUT_DIR/rg28xx.dtb" "$DTS_SOURCE"
+install -m 0644 "$MODULE_DIR/mali_kbase.ko" "$OUTPUT_DIR/mali_kbase.ko"
+install -m 0644 "$KERNEL_SOURCE/.config" "$OUTPUT_DIR/rg28xx-kernel.config"
+
+gzip -dc "$OUTPUT_DIR/rg28xx-kernel.img.gz" > "$OUTPUT_DIR/rg28xx-kernel.Image"
+for marker in binder.devices 'ashmem: initialized' lcd_panel_fog_fj035fhd05_v1_init; do
+    grep -aFq "$marker" "$OUTPUT_DIR/rg28xx-kernel.Image" || {
+        echo "ERROR: built kernel is missing marker: $marker" >&2
+        exit 1
+    }
+done
+grep -aFq 'Anbernic RG28XX' "$OUTPUT_DIR/rg28xx.dtb"
+grep -aFq 'fog_fj035fhd05_v1' "$OUTPUT_DIR/rg28xx.dtb"
+"${TOOLCHAIN_PREFIX}readelf" -h "$OUTPUT_DIR/mali_kbase.ko" | grep -Fq 'AArch64'
+rm -f "$OUTPUT_DIR/rg28xx-kernel.Image"
+
+KERNEL_SOURCE="$KERNEL_SOURCE" DTS_SOURCE="$DTS_SOURCE" OUTPUT_DIR="$OUTPUT_DIR" \
+EXPECTED_COMMIT="$EXPECTED_COMMIT" python3 - <<'PY'
+import hashlib
+import json
+import os
+from pathlib import Path
+
+out = Path(os.environ["OUTPUT_DIR"])
+source = Path(os.environ["KERNEL_SOURCE"])
+dts = Path(os.environ["DTS_SOURCE"])
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+files = {}
+for name in ("rg28xx-kernel.img.gz", "rg28xx.dtb", "mali_kbase.ko", "rg28xx-kernel.config"):
+    path = out / name
+    files[name] = {"bytes": path.stat().st_size, "sha256": sha(path)}
+
+manifest = {
+    "target": "Anbernic RG28XX",
+    "kernel_source": "https://github.com/orangepi-xunlong/linux-orangepi.git",
+    "kernel_commit": os.environ["EXPECTED_COMMIT"],
+    "kernel_defconfig": "sun50iw9p1smp_h700_android_defconfig",
+    "toolchain": "Linaro GCC 5.3.1-2016.05 aarch64-linux-gnu",
+    "dts_source": dts.name,
+    "dts_sha256": sha(dts),
+    "files": files,
+}
+(out / "source-build-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+PY
+
+echo "Built RG28XX kernel artifacts in $OUTPUT_DIR"

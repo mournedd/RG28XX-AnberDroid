@@ -48,8 +48,8 @@ that an upstream author developed, tested, supports, or endorses this port.
 ## RG28XX board donor and Linux handheld ecosystem
 
 - **[BaseOS](https://github.com/pvaibhav/BaseOS)** and **pvaibhav** — provider
-  of the matched RG28XX Linux 4.9 kernel, DTB, boot firmware, and stock resource
-  image used by the alpha.2 hardware-correction build.
+  of validated RG28XX boot0, U-Boot firmware, battery artwork, and detailed
+  public H700 panel research. Alpha.3 does not install its kernel or DTB.
 - **[KNULLI](https://github.com/knulli-cfw/knulli-linux)** and all KNULLI
   contributors — the alpha.1 RG28XX board donor and continuing source for
   auditable device enablement, input mapping, artwork, and hardware research.
@@ -100,7 +100,15 @@ that an upstream author developed, tested, supports, or endorses this port.
 - **[LineageOS](https://lineageos.org/)** and its contributors — the LineageOS
   18.1 / Android 11 system base used by Andr36oid.
 - **[Linux](https://kernel.org/)** and its contributors — the kernel foundation,
-  including the vendor 4.9.170 line used by the base and donor.
+  including the vendor 4.9.170 line used by the source-built RG28XX kernel.
+- **[Orange Pi](https://github.com/orangepi-xunlong/linux-orangepi)** and the
+  Allwinner BSP contributors — public H700 Android kernel source pinned by the
+  alpha.3 build.
+- **YuzukiHD** — host of the checksum-pinned Linaro GCC 5.3.1 toolchain archive
+  used to reproduce the vendor kernel ABI and matching Mali module.
+- **[Magisk](https://github.com/topjohnwu/Magisk)**, **topjohnwu**, and Magisk
+  contributors — official root implementation downloaded from its upstream
+  release and checksum-verified during the build; it is not committed here.
 - **Anbernic** — RG28XX and RG34XX SP hardware, stock firmware, kernel/platform
   integration, and device-specific reference material used by the upstream
   ports. This project is unofficial and is not endorsed by Anbernic.
@@ -133,9 +141,10 @@ that an upstream author developed, tested, supports, or endorses this port.
 
 The source repository does not claim ownership of third-party firmware,
 applications, kernels, artwork, trademarks, or binaries. The Andr36oid V43
-image and RG28XX BaseOS donor are obtained from their upstream projects at
-build time and must pass pinned integrity checks. Their original licenses and
-distribution conditions continue to apply.
+image, RG28XX BaseOS firmware input, kernel source/toolchain, DTS source, and
+Magisk APK are obtained from upstream projects at build time and must pass
+pinned integrity checks. Their original licenses and conditions continue to
+apply.
 
 No ROM collection or commercial game content is included. Users are
 responsible for complying with applicable licenses and for using software and

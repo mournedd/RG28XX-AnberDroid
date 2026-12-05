@@ -41,6 +41,7 @@ EXPECTED_PARTITIONS = (
     ("UDISK", 2_973_761_536, 536_870_912),
     ("userdata", 3_510_632_448, 8_589_934_592),
 )
+MIN_USERDATA_BYTES = 512 * 1024 * 1024
 
 KNOWN_DONOR_HASHES = {
     "boot0": "5defacaa2840dd31271c02138357465a41cf412b8b6ccf88bc616296c8834d05",
@@ -199,13 +200,32 @@ class SunxiPackage:
     ENTRY_STRIDE = 0x170
     NAME_OFFSET = 0x40
     INFO_OFFSET = 0x80
+    CHECKSUM_OFFSET = 0x14
+    CHECKSUM_STAMP = 0x5F0A6C39
 
     def __init__(self, data: bytes):
         if not data.startswith(b"sunxi-package"):
             raise PortError("donor boot package is not a sunxi-package")
+        if len(data) % 4 or len(data) < self.NAME_OFFSET:
+            raise PortError("sunxi-package length is invalid")
+        item_count, declared_length = struct.unpack_from("<II", data, 0x20)
+        if not 1 <= item_count <= 32 or declared_length != len(data):
+            raise PortError("sunxi-package header geometry is invalid")
+        stored_checksum = struct.unpack_from("<I", data, self.CHECKSUM_OFFSET)[0]
+        checksum_input = bytearray(data)
+        struct.pack_into(
+            "<I", checksum_input, self.CHECKSUM_OFFSET, self.CHECKSUM_STAMP
+        )
+        calculated_checksum = sum(
+            struct.unpack_from("<I", checksum_input, offset)[0]
+            for offset in range(0, len(checksum_input), 4)
+        ) & 0xFFFFFFFF
+        if calculated_checksum != stored_checksum:
+            raise PortError("sunxi-package additive checksum mismatch")
         self.data = data
         self.items: dict[str, bytes] = {}
-        for index in range(32):
+        self.entries: dict[str, tuple[int, int, int]] = {}
+        for index in range(item_count):
             name_offset = self.NAME_OFFSET + index * self.ENTRY_STRIDE
             info_offset = self.INFO_OFFSET + index * self.ENTRY_STRIDE
             if info_offset + 8 > len(data):
@@ -223,11 +243,41 @@ class SunxiPackage:
             if name in self.items:
                 raise PortError(f"duplicate sunxi-package item: {name}")
             self.items[name] = data[offset : offset + length]
+            self.entries[name] = (offset, length, info_offset)
         if "dtb" not in self.items:
             raise PortError("sunxi-package has no DTB item")
 
     def rg28xx_dtb(self) -> bytes:
         return validate_rg28xx_dtb(self.items["dtb"], require_model_name=True)
+
+    def replace_dtb(self, dtb: bytes) -> bytes:
+        """Replace the packaged FDT without moving any following firmware item."""
+
+        payload = validate_rg28xx_dtb(dtb, require_model_name=True)
+        offset, old_length, info_offset = self.entries["dtb"]
+        following = [entry[0] for name, entry in self.entries.items() if name != "dtb" and entry[0] > offset]
+        capacity = (min(following) if following else len(self.data)) - offset
+        if len(payload) > capacity:
+            raise PortError(
+                f"source-built DTB is {len(payload)} bytes but the sunxi-package slot is {capacity} bytes"
+            )
+        output = bytearray(self.data)
+        output[offset : offset + len(payload)] = payload
+        if len(payload) < old_length:
+            output[offset + len(payload) : offset + old_length] = bytes(old_length - len(payload))
+        struct.pack_into("<I", output, info_offset + 4, len(payload))
+        struct.pack_into(
+            "<I", output, self.CHECKSUM_OFFSET, self.CHECKSUM_STAMP
+        )
+        checksum = sum(
+            struct.unpack_from("<I", output, word_offset)[0]
+            for word_offset in range(0, len(output), 4)
+        ) & 0xFFFFFFFF
+        struct.pack_into("<I", output, self.CHECKSUM_OFFSET, checksum)
+        rebuilt = SunxiPackage(bytes(output))
+        if rebuilt.rg28xx_dtb() != payload:
+            raise PortError("source-built DTB did not survive sunxi-package replacement")
+        return bytes(output)
 
 
 def validate_rg28xx_dtb(
@@ -311,16 +361,152 @@ def parse_gpt(stream) -> list[dict[str, object]]:
     return partitions
 
 
-def verify_android_layout(stream) -> list[dict[str, object]]:
+def verify_android_layout(
+    stream, *, allow_compact_userdata: bool = False
+) -> list[dict[str, object]]:
     partitions = parse_gpt(stream)
     actual = [(p["name"], p["offset"], p["bytes"]) for p in partitions]
-    if actual != list(EXPECTED_PARTITIONS):
+    expected = list(EXPECTED_PARTITIONS)
+    compact_ok = False
+    if allow_compact_userdata and len(actual) == len(expected):
+        compact_ok = (
+            actual[:-1] == expected[:-1]
+            and actual[-1][0] == expected[-1][0]
+            and actual[-1][1] == expected[-1][1]
+            and MIN_USERDATA_BYTES <= actual[-1][2] <= expected[-1][2]
+            and actual[-1][2] % (1024 * 1024) == 0
+        )
+    if actual != expected and not compact_ok:
         expected_text = ", ".join(name for name, _, _ in EXPECTED_PARTITIONS)
         actual_text = ", ".join(str(p["name"]) for p in partitions)
         raise PortError(
             f"image is not the expected Andr36oid layout; expected [{expected_text}], got [{actual_text}]"
         )
     return partitions
+
+
+def ext4_filesystem_bytes(stream, partition_offset: int) -> int:
+    """Return the ext4 filesystem size after validating its superblock."""
+    stream.seek(partition_offset + 1024)
+    superblock = stream.read(1024)
+    if len(superblock) != 1024 or superblock[0x38:0x3A] != b"\x53\xef":
+        raise PortError("userdata has no valid ext4 superblock")
+    blocks = struct.unpack_from("<I", superblock, 0x04)[0]
+    log_block_size = struct.unpack_from("<I", superblock, 0x18)[0]
+    incompat = struct.unpack_from("<I", superblock, 0x60)[0]
+    if incompat & 0x80:
+        blocks |= struct.unpack_from("<I", superblock, 0x150)[0] << 32
+    if not blocks or log_block_size > 6:
+        raise PortError("userdata ext4 geometry is invalid")
+    return blocks * (1024 << log_block_size)
+
+
+def _update_gpt_header_crc(header_sector: bytearray) -> None:
+    header_size = struct.unpack_from("<I", header_sector, 12)[0]
+    if not 92 <= header_size <= SECTOR_SIZE:
+        raise PortError("invalid GPT header size")
+    struct.pack_into("<I", header_sector, 16, 0)
+    struct.pack_into(
+        "<I", header_sector, 16, zlib.crc32(header_sector[:header_size]) & 0xFFFFFFFF
+    )
+
+
+def compact_userdata(image_path: Path, target_bytes: int) -> dict[str, object]:
+    """Shrink partition 8 and relocate the backup GPT to the new image end."""
+    if target_bytes < MIN_USERDATA_BYTES or target_bytes % (1024 * 1024):
+        raise PortError("compact userdata must be at least 512 MiB and MiB-aligned")
+    if target_bytes > EXPECTED_PARTITIONS[-1][2]:
+        raise PortError("compact userdata cannot exceed the original partition")
+
+    with image_path.open("r+b") as image:
+        partitions = verify_android_layout(image)
+        filesystem_bytes = ext4_filesystem_bytes(image, EXPECTED_PARTITIONS[-1][1])
+        if filesystem_bytes > target_bytes:
+            raise PortError(
+                f"userdata filesystem is {filesystem_bytes} bytes; shrink it below "
+                f"{target_bytes} bytes before compacting"
+            )
+
+        image.seek(SECTOR_SIZE)
+        primary = bytearray(image.read(SECTOR_SIZE))
+        if len(primary) != SECTOR_SIZE or primary[:8] != b"EFI PART":
+            raise PortError("missing primary GPT header")
+        table_lba, entry_count, entry_size, _ = struct.unpack_from("<QIII", primary, 72)
+        table_bytes = entry_count * entry_size
+        table_sectors = align(table_bytes, SECTOR_SIZE) // SECTOR_SIZE
+        image.seek(table_lba * SECTOR_SIZE)
+        table = bytearray(image.read(table_bytes))
+        if len(table) != table_bytes:
+            raise PortError("truncated GPT entry table")
+
+        userdata = partitions[-1]
+        entry_offset = (int(userdata["index"]) - 1) * entry_size
+        first_lba = int(userdata["offset"]) // SECTOR_SIZE
+        last_lba = first_lba + target_bytes // SECTOR_SIZE - 1
+        struct.pack_into("<Q", table, entry_offset + 40, last_lba)
+        table_crc = zlib.crc32(table) & 0xFFFFFFFF
+
+        backup_table_lba = last_lba + 1
+        backup_header_lba = backup_table_lba + table_sectors
+        total_bytes = (backup_header_lba + 1) * SECTOR_SIZE
+
+        struct.pack_into("<Q", primary, 32, backup_header_lba)
+        struct.pack_into("<Q", primary, 48, last_lba)
+        struct.pack_into("<I", primary, 88, table_crc)
+        _update_gpt_header_crc(primary)
+
+        backup = bytearray(primary)
+        struct.pack_into("<Q", backup, 24, backup_header_lba)
+        struct.pack_into("<Q", backup, 32, 1)
+        struct.pack_into("<Q", backup, 72, backup_table_lba)
+        _update_gpt_header_crc(backup)
+
+        image.truncate(total_bytes)
+        image.seek(table_lba * SECTOR_SIZE)
+        image.write(table)
+        image.seek(SECTOR_SIZE)
+        image.write(primary)
+        image.seek(backup_table_lba * SECTOR_SIZE)
+        image.write(table)
+        padding = table_sectors * SECTOR_SIZE - len(table)
+        if padding:
+            image.write(bytes(padding))
+        image.seek(backup_header_lba * SECTOR_SIZE)
+        image.write(backup)
+
+        image.seek(0)
+        protective_mbr = bytearray(image.read(SECTOR_SIZE))
+        if len(protective_mbr) == SECTOR_SIZE and protective_mbr[510:512] == b"\x55\xaa":
+            for offset in range(446, 510, 16):
+                if protective_mbr[offset + 4] == 0xEE:
+                    struct.pack_into(
+                        "<I", protective_mbr, offset + 12, min(backup_header_lba, 0xFFFFFFFF)
+                    )
+                    image.seek(0)
+                    image.write(protective_mbr)
+                    break
+        image.flush()
+        os.fsync(image.fileno())
+
+        compact = verify_android_layout(image, allow_compact_userdata=True)
+        if compact[-1]["bytes"] != target_bytes:
+            raise PortError("compacted userdata partition failed verification")
+        image.seek(backup_header_lba * SECTOR_SIZE)
+        backup_check = bytearray(image.read(SECTOR_SIZE))
+        if backup_check[:8] != b"EFI PART":
+            raise PortError("backup GPT header was not written")
+        stored_crc = struct.unpack_from("<I", backup_check, 16)[0]
+        struct.pack_into("<I", backup_check, 16, 0)
+        header_size = struct.unpack_from("<I", backup_check, 12)[0]
+        if zlib.crc32(backup_check[:header_size]) & 0xFFFFFFFF != stored_crc:
+            raise PortError("backup GPT header CRC mismatch")
+
+    return {
+        "raw_image_bytes": total_bytes,
+        "userdata_partition_bytes": target_bytes,
+        "userdata_filesystem_bytes": filesystem_bytes,
+        "backup_gpt_lba": backup_header_lba,
+    }
 
 
 class Fat16Image:
@@ -651,9 +837,21 @@ def prepare_board(
     stock_image: Path | None = None,
     use_donor_kernel: bool = False,
     bootlogo_path: Path | None = None,
+    kernel_path: Path | None = None,
+    dtb_path: Path | None = None,
 ) -> dict[str, object]:
     if (donor_root is None) == (stock_image is None):
         raise PortError("select exactly one RG28XX donor root or stock image")
+
+    if (kernel_path is None) != (dtb_path is None):
+        raise PortError("--kernel-image and --kernel-dtb must be supplied together")
+    source_built = kernel_path is not None
+    source_kernel = validate_rg28xx_kernel(kernel_path.read_bytes()) if kernel_path else None
+    source_dtb = (
+        validate_rg28xx_dtb(dtb_path.read_bytes(), require_model_name=True)
+        if dtb_path
+        else None
+    )
 
     stock = None
     if stock_image is not None:
@@ -720,6 +918,22 @@ def prepare_board(
             if key in KNOWN_DONOR_HASHES
         }
 
+    if source_built:
+        assert source_kernel is not None and source_dtb is not None
+        original_package_hash = sha256_bytes(package_data)
+        package_data = SunxiPackage(package_data).replace_dtb(source_dtb)
+        kernel = source_kernel
+        dtb = source_dtb
+        kernel_source = "source-built-orange-pi-h700"
+        donor_hashes.update(
+            {
+                "boot_package_firmware_input": original_package_hash,
+                "boot_package_with_source_dtb": sha256_bytes(package_data),
+                "source_kernel": sha256_bytes(kernel),
+                "source_dtb": sha256_bytes(dtb),
+            }
+        )
+
     bootlogo = validate_bmp(selected_bootlogo, 640, 480, 32)
     donor_hashes["bootlogo"] = sha256_bytes(bootlogo)
 
@@ -751,7 +965,7 @@ def prepare_board(
                     )
             base_boot.kernel = kernel
         base_boot.dtb = dtb
-        if use_donor_kernel and stock is None:
+        if (use_donor_kernel or source_built) and stock is None:
             base_boot.kernel = kernel
         new_boot_data = base_boot.build(BOOT_SIZE)
 
@@ -787,6 +1001,7 @@ def prepare_board(
         "android_hwrotation": 90,
         "preserved_android_env_partition": True,
         "preserved_android_ramdisk": True,
+        "source_built_kernel_and_dtb": source_built,
     }
 
 
@@ -861,7 +1076,7 @@ PROPERTY_SETS = {
         "ro.product.manufacturer": "Anbernic",
         "ro.product.model": "RG28XX",
         "ro.product.name": "rg28xx",
-        "ro.andr36oid.version": "rg28xx-port-v2",
+        "ro.andr36oid.version": "rg28xx-port-v3",
     },
 }
 
@@ -935,6 +1150,10 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
         repo_root / "devices/rg28xx/vendor/bin/rg28xx-performance.sh",
         repo_root / "devices/rg28xx/vendor/bin/rg28xx-offline-profile.sh",
         repo_root / "devices/rg28xx/vendor/bin/rg28xx-fstrim.sh",
+        repo_root / "scripts/build_rg28xx_kernel.sh",
+        repo_root / "scripts/patch_magisk_boot.sh",
+        repo_root / "kernel/panel/rg28xx_panel.c",
+        repo_root / "kernel/patches/0001-rg28xx-panel.patch",
     ]
     missing = [str(path.relative_to(repo_root)) for path in required if not path.is_file()]
     if missing:
@@ -979,6 +1198,21 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
         raise PortError("GitHub image build is missing the verified V43 base checksum")
     if "icameronrb/RG34XXSP-AnberDroid/releases/download/v43" not in workflow:
         raise PortError("GitHub image build is missing the credited V43 release URL")
+    workflow_markers = (
+        "0cd0547ea405b84b5b60fbc92978ac1bc2b68055",
+        "sun50iw9p1smp_h700_android_defconfig",
+        "0f40677ff8a4440af8e105b2be433b1aec0e04258cbc0c53c4f05f7c458698dd",
+        "Magisk-v31.1.apk",
+        "89cefac0a318afa39fb3880c45c87b036c05bc1ebf02a7a715b7f8d7c26ac6e7",
+        "--kernel-image",
+        "--kernel-dtb",
+        "--mali-module",
+    )
+    missing_workflow = [marker for marker in workflow_markers if marker not in workflow]
+    if missing_workflow:
+        raise PortError(
+            f"GitHub image build is missing source/root pins: {', '.join(missing_workflow)}"
+        )
     credits = required[5].read_text(encoding="utf-8")
     credit_markers = (
         "Andr36oid",
@@ -1009,6 +1243,8 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
         raise PortError("RG28XX USB networking script is incomplete")
     if any(marker not in recovery_script for marker in ("diagnostics", "fallback-home", "reset-usb")):
         raise PortError("RG28XX recovery script is incomplete")
+    if "boost" not in recovery_script:
+        raise PortError("RG28XX recovery script is missing guarded game boost")
 
     performance = required[11].read_text(encoding="utf-8")
     performance_markers = (
@@ -1019,6 +1255,8 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
         "scaling_available_governors",
         "/sys/class/devfreq/",
         "/sys/class/thermal/thermal_zone*",
+        "rg28xx-game-boost",
+        "75000",
     )
     missing_performance = [marker for marker in performance_markers if marker not in performance]
     if missing_performance:
@@ -1041,7 +1279,7 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
 
 def command_inspect(args) -> dict[str, object]:
     with args.image.open("rb") as image:
-        partitions = verify_android_layout(image)
+        partitions = verify_android_layout(image, allow_compact_userdata=True)
         image.seek(BOOT_OFFSET)
         boot = BootImage(image.read(BOOT_SIZE))
     return {"image": str(args.image), "partitions": partitions, "boot": boot.describe()}
@@ -1054,6 +1292,8 @@ def command_prepare(args) -> dict[str, object]:
         stock_image=args.stock_image,
         use_donor_kernel=args.use_donor_kernel,
         bootlogo_path=args.bootlogo,
+        kernel_path=args.kernel_image,
+        dtb_path=args.kernel_dtb,
     )
     if args.manifest:
         args.manifest.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
@@ -1064,7 +1304,7 @@ def command_extract_boot(args) -> dict[str, object]:
     if args.output.exists():
         raise PortError(f"refusing to overwrite existing boot image: {args.output}")
     with args.image.open("rb") as image:
-        verify_android_layout(image)
+        verify_android_layout(image, allow_compact_userdata=True)
         image.seek(BOOT_OFFSET)
         boot_data = image.read(BOOT_SIZE)
     if len(boot_data) != BOOT_SIZE:
@@ -1086,7 +1326,7 @@ def command_replace_boot(args) -> dict[str, object]:
     boot = BootImage(patched)
     padded = patched + bytes(BOOT_SIZE - len(patched))
     with args.image.open("r+b") as image:
-        verify_android_layout(image)
+        verify_android_layout(image, allow_compact_userdata=True)
         image.seek(BOOT_OFFSET)
         image.write(padded)
         image.flush()
@@ -1097,6 +1337,18 @@ def command_replace_boot(args) -> dict[str, object]:
         "boot_sha256": sha256_bytes(padded),
         "boot": boot.describe(),
     }
+
+
+def command_compact_userdata(args) -> dict[str, object]:
+    result = compact_userdata(args.image, args.size_mib * 1024 * 1024)
+    if args.manifest:
+        try:
+            manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as error:
+            raise PortError(f"invalid board manifest: {error}") from error
+        manifest.update(result)
+        args.manifest.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return result
 
 
 def command_finalize_manifest(args) -> dict[str, object]:
@@ -1124,6 +1376,20 @@ def command_finalize_manifest(args) -> dict[str, object]:
                 "stock_boot_bytes": boot_image.stat().st_size,
                 "stock_boot_sha256": sha256_file(boot_image),
                 "magisk_patchable_boot": True,
+            }
+        )
+    magisk_boot = getattr(args, "magisk_boot", None)
+    magisk_apk = getattr(args, "magisk_apk", None)
+    magisk_version = getattr(args, "magisk_version", None)
+    if magisk_boot is not None and magisk_apk is not None and magisk_version:
+        data.update(
+            {
+                "root": "Magisk",
+                "magisk_version": magisk_version,
+                "magisk_apk_sha256": sha256_file(magisk_apk),
+                "magisk_boot_image": magisk_boot.name,
+                "magisk_boot_bytes": magisk_boot.stat().st_size,
+                "magisk_boot_sha256": sha256_file(magisk_boot),
             }
         )
     args.manifest.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
@@ -1155,6 +1421,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="validated custom 640x480 32-bit BMP boot artwork",
     )
     prepare_parser.add_argument(
+        "--kernel-image",
+        type=Path,
+        help="source-built gzip-compressed RG28XX Linux kernel",
+    )
+    prepare_parser.add_argument(
+        "--kernel-dtb",
+        type=Path,
+        help="source-compiled RG28XX DTB installed into Android boot and U-Boot package",
+    )
+    prepare_parser.add_argument(
         "--use-donor-kernel",
         action="store_true",
         help="legacy KNULLI mode: replace the Android kernel as well as the DTB",
@@ -1175,6 +1451,14 @@ def build_parser() -> argparse.ArgumentParser:
     replace_boot_parser.add_argument("boot_image", type=Path)
     replace_boot_parser.set_defaults(handler=command_replace_boot)
 
+    compact_parser = subparsers.add_parser(
+        "compact-userdata", help="shrink userdata GPT geometry after resize2fs"
+    )
+    compact_parser.add_argument("image", type=Path)
+    compact_parser.add_argument("--size-mib", type=int, default=512)
+    compact_parser.add_argument("--manifest", type=Path)
+    compact_parser.set_defaults(handler=command_compact_userdata)
+
     manifest_parser = subparsers.add_parser(
         "finalize-manifest", help="add final image metadata to a board manifest"
     )
@@ -1183,6 +1467,9 @@ def build_parser() -> argparse.ArgumentParser:
     manifest_parser.add_argument("--output-image", required=True, type=Path)
     manifest_parser.add_argument("--manifest", required=True, type=Path)
     manifest_parser.add_argument("--boot-image", type=Path)
+    manifest_parser.add_argument("--magisk-boot", type=Path)
+    manifest_parser.add_argument("--magisk-apk", type=Path)
+    manifest_parser.add_argument("--magisk-version")
     manifest_parser.set_defaults(handler=command_finalize_manifest)
 
     inflate_parser = subparsers.add_parser("inflate-sparse", help="decompress an image while preserving zero holes")

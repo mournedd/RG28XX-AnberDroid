@@ -8,17 +8,19 @@ flashable image with a checksum and provenance manifest.
 
 The first physical-device test of alpha.1 reached the RG28XX display but showed
 the low-battery artwork and Android UI with the wrong rotation, then froze. Do
-not flash alpha.1. The alpha.2 builder replaces the mismatched RG34XX
-kernel/KNULLI-DTB combination with the matched RG28XX BaseOS 4.9 kernel and DTB,
-sets Android rotation to 90°, and rotates the battery artwork 180°. Alpha.2 still
-requires a fresh hardware test before it can be called stable. Use only a spare
-microSD card.
+not flash alpha.1. Alpha.3 removes the donor kernel/DTB experiment entirely: CI
+builds Linux 4.9.170 from pinned public H700 Android source, adds an RG28XX panel
+driver, compiles the RG28XX DTS, and builds the matching Mali-G31 module. It is
+still a hardware-test image, not a successful-boot claim. Use a spare card.
 
 ## What the port changes
 
 - Replaces boot0 and the Allwinner U-Boot package with RG28XX versions.
-- Extracts a matched RG28XX Linux 4.9 kernel and DTB from the stock BaseOS boot
-  partition, then rebuilds Android boot v2 around Andr36oid's Android ramdisk.
+- Builds the H700 Android kernel from source with the RG28XX 480×640 panel
+  driver, compiles the RG28XX DTB, and rebuilds Android boot v2 around
+  Andr36oid's Android ramdisk.
+- Installs the source-compiled DTB into both Android boot and the U-Boot package,
+  plus the matching source-built `mali_kbase.ko`.
 - Preserves the Android U-Boot environment and verified load addresses.
 - Replaces the rotated 640×480 boot logo and installs a 180°-corrected 250×120
   battery bitmap, safely growing their FAT16 cluster chains for the larger
@@ -36,12 +38,16 @@ microSD card.
   Magisk root is available. ADB-only mode remains the safe default.
 - Uses a custom retro-dark RG28XX boot splash that visually hands off to the
   launcher instead of showing donor artwork.
-- Publishes the validated stock boot partition for Magisk patching and offline
-  recovery; the distributed image itself remains unrooted.
+- Reproducibly patches Android boot with official, checksum-pinned Magisk v31.1,
+  installs the Magisk app, and publishes both stock and patched boot images.
+- Shrinks the flash image from 12.1 GB to 4,047,520,256 bytes (about 3.77 GiB)
+  with a 512 MiB userdata seed that expands to fill the card on first boot.
 - Applies a fully guarded H700 performance profile: balanced ZRAM/LMK/KSM,
   microSD scheduling and trim, advertised CPU/GPU governors, low-cost graphics,
   offline-service cleanup and untouched thermal shutdown protections. See
   `PERFORMANCE.md`.
+- Adds a persistent controller-accessible Game Boost mode. It only selects
+  governors advertised by the kernel and refuses to engage at 75°C or above.
 
 The RG28XX has no built-in Wi-Fi or Bluetooth, no Hall/lid sensor, no
 touchscreen, and no analog sticks. The port does not pretend those devices are
@@ -59,12 +65,16 @@ You need:
 - The RG28XX BaseOS 1.5.4 stock image from
   [`pvaibhav/BaseOS`](https://github.com/pvaibhav/BaseOS/releases/tag/v1.5.4),
   SHA-256 `da3cb4309ac77278dcda9978d713c9d239c0bb94b13cb2b4d4c325861a7a4aea`.
-- Enough temporary space for a sparse 12.1 GB logical image and its compressed
-  output.
+- The pinned Orange Pi H700 4.9 source, Linaro GCC 5.3.1 toolchain and RG28XX
+  DTS listed in `PORTING_NOTES.md`; Actions fetches and verifies these.
+- Enough temporary space for a sparse 12.1 GB working image; the published raw
+  image is compacted to about 3.77 GiB.
 - Java 17, Gradle 8.10.2 and Android SDK 35 to build RG28XX Home. GitHub Actions
   configures these automatically.
 
-Extract the stock donor and run the builder:
+The safest build path is the manual GitHub Actions workflow. For a local build,
+first run `scripts/build_rg28xx_kernel.sh` with the pinned source, toolchain and
+DTS, build RG28XX Home, then pass all source-built outputs to the image builder:
 
 ```bash
 unzip -p baseos-rg28xx-1.5.4.img.zip > baseos-rg28xx.img
@@ -73,25 +83,28 @@ gradle -p launcher --no-daemon :app:assembleDebug :app:lintDebug
 
 sudo scripts/build_rg28xx_port.sh \
   --launcher-apk launcher/app/build/outputs/apk/debug/app-debug.apk \
+  --magisk-apk Magisk-v31.1.apk --magisk-version v31.1 \
+  --kernel-image dist-kernel/rg28xx-kernel.img.gz \
+  --kernel-dtb dist-kernel/rg28xx.dtb \
+  --mali-module dist-kernel/mali_kbase.ko \
   RG34XXSP-Andr36oid-Android11-v43-complete.img.gz \
   baseos-rg28xx.img \
-  RG28XX-Andr36oid-Android11-port-v2.img.gz
+  RG28XX-Andr36oid-Android11-port-v3.img.gz
 ```
 
 The builder refuses an unexpected GPT layout or malformed donor, modifies a
 temporary image rather than the input, runs `e2fsck` on every changed ext4
 partition, and refuses to overwrite an existing output. It creates:
 
-- `RG28XX-Andr36oid-Android11-port-v2.img.gz`
-- `RG28XX-Andr36oid-Android11-port-v2.img.gz.sha256`
-- `RG28XX-Andr36oid-Android11-port-v2.manifest.json`
-- `RG28XX-Andr36oid-Android11-port-v2.stock-boot.img`
-- `RG28XX-Andr36oid-Android11-port-v2.stock-boot.img.sha256`
+- `RG28XX-Andr36oid-Android11-port-v3.img.gz` and checksum
+- `RG28XX-Andr36oid-Android11-port-v3.manifest.json`
+- `RG28XX-Andr36oid-Android11-port-v3.stock-boot.img` and checksum
+- `RG28XX-Andr36oid-Android11-port-v3.magisk-boot.img` and checksum
+- source-build provenance and the exact kernel configuration
 
-The stock kernel is Linux 4.9.170 and contains Android Binder, ashmem, the
-RG28XX `fog_fj035fhd05_v1` panel driver, and the same boot load addresses as the
-Andr36oid base. The builder rejects a stock image that does not satisfy those
-checks.
+The source-built kernel is Linux 4.9.170 and contains Android Binder, ashmem and
+the repository's `fog_fj035fhd05_v1` panel driver. The builder rejects a kernel
+or DTB that does not satisfy those checks.
 
 ## Build with GitHub Actions
 
@@ -103,7 +116,7 @@ repository secrets are required.
 
 1. Open **Actions → Build RG28XX flashable image → Run workflow**.
 2. Start the workflow on `main`.
-3. Download the alpha.2 artifact from the completed workflow run.
+3. Download the alpha.3 artifact from the completed workflow run.
 
 The build is manual only: it never mounts an image supplied by an untrusted
 pull request. The downloaded V43 image must match
@@ -115,7 +128,7 @@ before the workflow proceeds.
 ```bash
 python3 -m unittest discover -s tests -v
 python3 scripts/rg28xx_image.py validate-tree
-bash -n scripts/build_rg28xx_port.sh
+bash -n scripts/build_rg28xx_port.sh scripts/build_rg28xx_kernel.sh scripts/patch_magisk_boot.sh
 ```
 
 The test suite covers Android boot v2 rebuilding and image IDs, exact GPT
@@ -128,7 +141,7 @@ repository hardware invariants. The same checks run in GitHub Actions.
 1. Verify the generated SHA-256 file.
 2. Flash the `.img.gz` to a spare 16 GB or larger microSD with balenaEtcher,
    Rufus, Raspberry Pi Imager, or `dd`/`gzip` on Linux.
-3. Confirm the artifact is alpha.2 or newer; alpha.1 failed its first hardware
+3. Confirm the artifact is alpha.3 or newer; alpha.1 failed its first hardware
    test.
 4. Insert it in TF1 and keep external power connected for the first boot.
 5. Allow the first-boot storage expansion to finish before powering off.
@@ -166,6 +179,8 @@ The two RetroArch profiles cover both observed input names:
 - `scripts/rg28xx_image.py` — verified GPT, boot image, sunxi-package, FAT16,
   property, and VINTF tooling.
 - `scripts/build_rg28xx_port.sh` — complete image builder.
+- `scripts/build_rg28xx_kernel.sh` and `kernel/` — pinned source build and
+  RG28XX panel-driver patch.
 - `.github/workflows/build-rg28xx-image.yml` — manual flashable-image build and
   artifact upload.
 - `tests/` — host-side regression tests.

@@ -14,6 +14,7 @@ item; destructive power actions require a second A press.
 - Restart a frozen Android System UI.
 - restore the original Sprout/Andr36oid launcher.
 - reset USB to ADB-only mode.
+- toggle the guarded Game Boost profile from the Quick Panel.
 - reboot or shut down cleanly.
 
 Privileged actions are explicit and use Magisk's `su` prompt. The original
