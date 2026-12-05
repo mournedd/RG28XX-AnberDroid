@@ -97,7 +97,7 @@ whether the known reference hashes matched in the generated manifest.
 The alpha.1 assumption that the RG34XX kernel could safely consume an RG28XX
 DTB is retired. Alpha.3 builds Linux 4.9.170 from the public H700 Android BSP
 and applies the repository panel patch. The gzip-wrapped kernel is validated
-for Android Binder, ashmem and `lcd_panel_fog_fj035fhd05_v1_init`. The RG28XX
+for Android Binder, ashmem and the `fog_fj035fhd05_v1` driver name. The RG28XX
 DTB is compiled from source and installed into both boot consumers. The
 Mali-G31 module is built in the same tree so MODVERSIONS CRCs match.
 

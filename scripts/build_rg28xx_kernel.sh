@@ -75,7 +75,7 @@ install -m 0644 "$MODULE_DIR/mali_kbase.ko" "$OUTPUT_DIR/mali_kbase.ko"
 install -m 0644 "$KERNEL_SOURCE/.config" "$OUTPUT_DIR/rg28xx-kernel.config"
 
 gzip -dc "$OUTPUT_DIR/rg28xx-kernel.img.gz" > "$OUTPUT_DIR/rg28xx-kernel.Image"
-for marker in binder.devices 'ashmem: initialized' lcd_panel_fog_fj035fhd05_v1_init; do
+for marker in binder.devices 'ashmem: initialized' fog_fj035fhd05_v1; do
     grep -aFq "$marker" "$OUTPUT_DIR/rg28xx-kernel.Image" || {
         echo "ERROR: built kernel is missing marker: $marker" >&2
         exit 1

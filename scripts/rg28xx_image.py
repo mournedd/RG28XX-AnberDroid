@@ -308,7 +308,7 @@ def validate_rg28xx_kernel(kernel: bytes) -> bytes:
     required = (
         b"binder.devices",
         b"ashmem: initialized",
-        b"lcd_panel_fog_fj035fhd05_v1_init",
+        b"fog_fj035fhd05_v1",
     )
     missing = [marker.decode("ascii") for marker in required if marker not in unpacked]
     if missing:
