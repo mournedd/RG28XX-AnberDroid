@@ -178,7 +178,9 @@ jobs:
           test -s "dist/${OUTPUT_NAME}.stock-boot.img"
           test -s "dist/${OUTPUT_NAME}.magisk-boot.img"
           raw_bytes="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["raw_image_bytes"])' "dist/${OUTPUT_NAME}.manifest.json")"
-          test "$raw_bytes" = 4047520256
+          # p8 ends at byte 4,047,503,360. The production eight-entry GPT then
+          # needs two sectors for its backup table and one for its header.
+          test "$raw_bytes" = 4047504896
 
       - name: Copy source-build provenance
         run: |

@@ -188,7 +188,10 @@ class DonorAndFatTests(unittest.TestCase):
 
 class LayoutAndPatchTests(unittest.TestCase):
     def write_gpt(self, path: Path) -> None:
-        entries = bytearray(128 * 128)
+        # The production Andr36oid GPT exposes exactly eight entries.  Keep the
+        # fixture aligned with that geometry because the compact image ends
+        # immediately after its relocated backup entry table and header.
+        entries = bytearray(8 * 128)
         for index, (name, offset, size) in enumerate(port.EXPECTED_PARTITIONS):
             entry = index * 128
             entries[entry : entry + 16] = bytes([index + 1]) * 16
@@ -208,7 +211,7 @@ class LayoutAndPatchTests(unittest.TestCase):
         struct.pack_into("<Q", header, 40, 34)
         struct.pack_into("<Q", header, 48, 23_632_862)
         header[56:72] = b"rg28xx-test-guid"
-        struct.pack_into("<QIII", header, 72, 2, 128, 128, zlib.crc32(entries) & 0xFFFFFFFF)
+        struct.pack_into("<QIII", header, 72, 2, 8, 128, zlib.crc32(entries) & 0xFFFFFFFF)
         crc_header = bytearray(header)
         struct.pack_into("<I", crc_header, 16, 0)
         struct.pack_into("<I", header, 16, zlib.crc32(crc_header) & 0xFFFFFFFF)
@@ -241,8 +244,8 @@ class LayoutAndPatchTests(unittest.TestCase):
                 image.write(superblock)
 
             result = port.compact_userdata(image_path, 512 * 1024 * 1024)
-            self.assertEqual(result["raw_image_bytes"], 4_047_520_256)
-            self.assertEqual(image_path.stat().st_size, 4_047_520_256)
+            self.assertEqual(result["raw_image_bytes"], 4_047_504_896)
+            self.assertEqual(image_path.stat().st_size, 4_047_504_896)
             with image_path.open("rb") as image:
                 partitions = port.verify_android_layout(
                     image, allow_compact_userdata=True
@@ -414,7 +417,7 @@ class LayoutAndPatchTests(unittest.TestCase):
         self.assertIn("--kernel-dtb work/kernel/rg28xx.dtb", workflow)
         self.assertIn("--mali-module work/kernel/mali_kbase.ko", workflow)
         self.assertIn("Magisk-v31.1.apk", workflow)
-        self.assertIn("4047520256", workflow)
+        self.assertIn("4047504896", workflow)
         kernel_builder = (REPO_ROOT / "scripts/build_rg28xx_kernel.sh").read_text(
             encoding="utf-8"
         )
