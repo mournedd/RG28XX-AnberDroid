@@ -38,12 +38,19 @@ patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0001-rg28xx
 export ARCH=arm64
 export CROSS_COMPILE="$TOOLCHAIN_PREFIX"
 make -C "$KERNEL_SOURCE" sun50iw9p1smp_h700_android_defconfig
+# This public defconfig leaves Motorcomm disabled while phy_device.c calls its
+# YT8511 helper unconditionally. Build it in to resolve the BSP's own link-time
+# dependency; RG28XX has no Ethernet PHY, so the driver remains dormant.
+"$KERNEL_SOURCE/scripts/config" --file "$KERNEL_SOURCE/.config" \
+    --enable MOTORCOMM_PHY
+make -C "$KERNEL_SOURCE" olddefconfig
 
 for required in \
     CONFIG_ANDROID_BINDER_IPC=y \
     CONFIG_ASHMEM=y \
     CONFIG_ZRAM=y \
     CONFIG_MODVERSIONS=y \
+    CONFIG_MOTORCOMM_PHY=y \
     'CONFIG_SUNXI_GPU_TYPE="mali-g31"'
 do
     grep -Fqx "$required" "$KERNEL_SOURCE/.config" || {

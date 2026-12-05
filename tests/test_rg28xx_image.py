@@ -415,6 +415,11 @@ class LayoutAndPatchTests(unittest.TestCase):
         self.assertIn("--mali-module work/kernel/mali_kbase.ko", workflow)
         self.assertIn("Magisk-v31.1.apk", workflow)
         self.assertIn("4047520256", workflow)
+        kernel_builder = (REPO_ROOT / "scripts/build_rg28xx_kernel.sh").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("--enable MOTORCOMM_PHY", kernel_builder)
+        self.assertIn("CONFIG_MOTORCOMM_PHY=y", kernel_builder)
 
     def test_rg28xx_panel_stream_matches_documented_firmware_sequence(self) -> None:
         source = (REPO_ROOT / "kernel/panel/rg28xx_panel.c").read_text(encoding="utf-8")
