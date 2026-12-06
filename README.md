@@ -6,12 +6,13 @@ board-specific boot component, applies an RG28XX Android hardware overlay,
 removes services for hardware the RG28XX does not have, and emits a complete
 flashable image with a checksum and provenance manifest.
 
-The first physical-device test of alpha.1 reached the RG28XX display but showed
-the low-battery artwork and Android UI with the wrong rotation, then froze. Do
-not flash alpha.1. Alpha.3 removes the donor kernel/DTB experiment entirely: CI
-builds Linux 4.9.170 from pinned public H700 Android source, adds an RG28XX panel
-driver, compiles the RG28XX DTS, and builds the matching Mali-G31 module. It is
-still a hardware-test image, not a successful-boot claim. Use a spare card.
+The alpha.3 physical-device log reached the source-built kernel's PID 1 with the
+RG28XX framebuffer and all eight SD partitions present. It then stopped at
+`NATIVE_HANDOFF_STOP=boot-layout-validation`: the inherited Andr36oid startup
+wrapper rejected alpha.3's compact userdata/GPT before Android could run.
+Alpha.4 restores the complete native V43 layout and rotates the inverted early
+boot splash. It remains a hardware-test image, not a successful-boot claim. Use
+a spare card.
 
 ## What the port changes
 
@@ -22,9 +23,8 @@ still a hardware-test image, not a successful-boot claim. Use a spare card.
 - Installs the source-compiled DTB into both Android boot and the U-Boot package,
   plus the matching source-built `mali_kbase.ko`.
 - Preserves the Android U-Boot environment and verified load addresses.
-- Replaces the rotated 640×480 boot logo and installs a 180°-corrected 250×120
-  battery bitmap, safely growing their FAT16 cluster chains for the larger
-  RG28XX 32-bit images.
+- Installs 180°-corrected 640×480 boot-logo and 250×120 battery bitmaps, safely
+  growing their FAT16 cluster chains for the larger RG28XX 32-bit images.
 - Installs RG28XX init, storage, memory, key-layout, feature, and identity
   configuration into Android's `system`, `vendor`, and `product` partitions.
 - Removes RG34XX SP lid, analog-stick, RTL8821CS Wi-Fi, and Bluetooth startup.
@@ -40,8 +40,8 @@ still a hardware-test image, not a successful-boot claim. Use a spare card.
   launcher instead of showing donor artwork.
 - Reproducibly patches Android boot with official, checksum-pinned Magisk v31.1,
   installs the Magisk app, and publishes both stock and patched boot images.
-- Shrinks the flash image from 12.1 GB to 4,047,520,256 bytes (about 3.77 GiB)
-  with a 512 MiB userdata seed that expands to fill the card on first boot.
+- Preserves the exact 12,101,615,616-byte V43 raw layout and original 8 GiB
+  userdata partition required by the inherited native startup validator.
 - Applies a fully guarded H700 performance profile: balanced ZRAM/LMK/KSM,
   microSD scheduling and trim, advertised CPU/GPU governors, low-cost graphics,
   offline-service cleanup and untouched thermal shutdown protections. See
@@ -67,8 +67,8 @@ You need:
   SHA-256 `da3cb4309ac77278dcda9978d713c9d239c0bb94b13cb2b4d4c325861a7a4aea`.
 - The pinned Orange Pi H700 4.9 source, Linaro GCC 5.3.1 toolchain and RG28XX
   DTS listed in `PORTING_NOTES.md`; Actions fetches and verifies these.
-- Enough temporary space for a sparse 12.1 GB working image; the published raw
-  image is compacted to about 3.77 GiB.
+- Enough temporary space for a sparse 12.1 GB working image. The published
+  compressed download is smaller, but flashing writes the full 12.1 GB layout.
 - Java 17, Gradle 8.10.2 and Android SDK 35 to build RG28XX Home. GitHub Actions
   configures these automatically.
 
@@ -89,17 +89,17 @@ sudo scripts/build_rg28xx_port.sh \
   --mali-module dist-kernel/mali_kbase.ko \
   RG34XXSP-Andr36oid-Android11-v43-complete.img.gz \
   baseos-rg28xx.img \
-  RG28XX-Andr36oid-Android11-port-v3.img.gz
+  RG28XX-Andr36oid-Android11-port-v4.img.gz
 ```
 
 The builder refuses an unexpected GPT layout or malformed donor, modifies a
 temporary image rather than the input, runs `e2fsck` on every changed ext4
 partition, and refuses to overwrite an existing output. It creates:
 
-- `RG28XX-Andr36oid-Android11-port-v3.img.gz` and checksum
-- `RG28XX-Andr36oid-Android11-port-v3.manifest.json`
-- `RG28XX-Andr36oid-Android11-port-v3.stock-boot.img` and checksum
-- `RG28XX-Andr36oid-Android11-port-v3.magisk-boot.img` and checksum
+- `RG28XX-Andr36oid-Android11-port-v4.img.gz` and checksum
+- `RG28XX-Andr36oid-Android11-port-v4.manifest.json`
+- `RG28XX-Andr36oid-Android11-port-v4.stock-boot.img` and checksum
+- `RG28XX-Andr36oid-Android11-port-v4.magisk-boot.img` and checksum
 - source-build provenance and the exact kernel configuration
 
 The source-built kernel is Linux 4.9.170 and contains Android Binder, ashmem and
@@ -116,7 +116,7 @@ repository secrets are required.
 
 1. Open **Actions → Build RG28XX flashable image → Run workflow**.
 2. Start the workflow on `main`.
-3. Download the alpha.3 artifact from the completed workflow run.
+3. Download the alpha.4 artifact from the completed workflow run.
 
 The build is manual only: it never mounts an image supplied by an untrusted
 pull request. The downloaded V43 image must match
@@ -141,10 +141,10 @@ repository hardware invariants. The same checks run in GitHub Actions.
 1. Verify the generated SHA-256 file.
 2. Flash the `.img.gz` to a spare 16 GB or larger microSD with balenaEtcher,
    Rufus, Raspberry Pi Imager, or `dd`/`gzip` on Linux.
-3. Confirm the artifact is alpha.3 or newer; alpha.1 failed its first hardware
-   test.
+3. Confirm the artifact is alpha.4 or newer; alpha.3 stops before Android at
+   native layout validation.
 4. Insert it in TF1 and keep external power connected for the first boot.
-5. Allow the first-boot storage expansion to finish before powering off.
+5. Allow any first-boot storage expansion to finish before powering off.
 6. Work through the hardware checklist in `PORTING_NOTES.md` before trusting
    charging, thermals, suspend, or long sessions.
 

@@ -6,16 +6,21 @@ those credits.
 
 ## Status
 
-Alpha.1 failed its first physical RG28XX test on 2 December 2026. The complete
-13+ GB image flashed successfully, the low-battery screen appeared with the
-wrong rotation, the panel was initially dark, and the later Android image was
-also rotated incorrectly before freezing. The tester could not progress.
+Alpha.1 failed its first physical RG28XX test on 2 December 2026. Alpha.3 was
+tested on 6 December 2026. Its source-built kernel reached PID 1, exposed
+`mmcblk0p1` through `mmcblk0p8`, and initialized a 480×640 framebuffer. The
+saved boot report then recorded:
 
-That build combined the RG34XX Android kernel with a KNULLI RG28XX DTB and used
-`ro.sf.hwrotation=270`. Alpha.3 removes donor kernel/DTB use: it builds the H700
-Android kernel from pinned public source, adds the missing RG28XX panel driver,
-compiles the RG28XX DTS, and builds the matching Mali module. It preserves the
-alpha.2 rotation corrections. This is testable, not a successful-boot claim.
+```
+STARTUP_LAYOUT_VALID=0 ... DATA_FIRST=6856704 DATA_LAST=7905279
+NATIVE_HANDOFF_STOP=boot-layout-validation errno=2 (No such file or directory)
+```
+
+This isolates the current boot blocker: alpha.3's compact 512 MiB userdata
+partition changed the GPT contract before Android init could run. It does not
+implicate Magisk, the Android ramdisk, or missing SD/framebuffer initialization.
+Alpha.4 restores the complete V43 layout and rotates the inverted early splash.
+This is testable, not a successful-boot claim.
 
 ## Hardware delta
 
@@ -23,7 +28,7 @@ alpha.2 rotation corrections. This is testable, not a successful-boot claim.
 |---|---|---|
 | SoC | Allwinner H700 | Builds the Android H700 4.9 kernel from pinned source |
 | RAM | 1 GiB | Installs the bounded `1gb-rg28xx` ART heap profile |
-| Panel | 480×640 framebuffer, landscape 640×480 UI; `fog_fj035fhd05_v1` | Adds the BSP panel driver, compiles both DTB copies, sets `ro.sf.hwrotation=90`, and flips battery artwork 180° |
+| Panel | 480×640 framebuffer, landscape 640×480 UI; `fog_fj035fhd05_v1` | Adds the BSP panel driver, compiles both DTB copies, sets `ro.sf.hwrotation=90`, and flips early artwork 180° |
 | Controller | Digital D-pad, A/B/X/Y, L1/R1/L2/R2, Start/Select/Menu | Installs GPIO key layouts; removes stick/L3/R3 mappings |
 | Wireless | No built-in Wi-Fi or Bluetooth | Removes startup, VINTF, and advertised features |
 | Lid sensor | None | Removes the RG34XX SP Hall/lid service |
@@ -43,7 +48,7 @@ The builder accepts only this GPT geometry:
 | rootfs | 289,406,976 | 2,147,483,648 | `/system` |
 | appfs | 2,436,890,624 | 536,870,912 | `/vendor` |
 | UDISK | 2,973,761,536 | 536,870,912 | `/product` |
-| userdata | 3,510,632,448 | 536,870,912 in release seed | `/data`, expanded to the card on first boot |
+| userdata | 3,510,632,448 | 8,589,934,592 | `/data`; original native-startup geometry |
 
 The board firmware lives outside those partitions:
 
@@ -54,7 +59,9 @@ The RG28XX DTB exists inside the U-Boot package and separately in the Android
 boot v2 image. Both locations matter: changing only the Android DTB can leave
 the display unavailable during the early boot stages.
 
-The compact image ends after its relocated backup GPT at byte `4,047,520,256`.
+The raw image is exactly `12,101,615,616` bytes and retains the original backup
+GPT at LBA `23,635,967`. Alpha.3's compact `4,047,504,896`-byte experiment is
+retired because the native handoff rejects it before starting Android.
 
 ## Source and firmware provenance
 
@@ -85,7 +92,8 @@ Validated SHA-256 values:
 | RG28XX sunxi-package | `5e786f05147e1550927a4ba87cd3add5a88eba71ee07ac60256a50ad4cf5ecf3` |
 | RG28XX stock DTB | `6660f087c3989d24a9df1a6cf5674f88d9855c573f7eea6c3812fde33c83717b` |
 | RG28XX stock kernel | `6443a34f0ab563b0d91b3bf1e4865b1852ae139916294404c2aa50489a3eb958` |
-| Installed 640×480 boot logo | `21258bd8e65e9086f4ebdea43e2170f80e6ad65fce8d1f0b2de5d458f4d7d11f` |
+| Source 640×480 boot logo | `21258bd8e65e9086f4ebdea43e2170f80e6ad65fce8d1f0b2de5d458f4d7d11f` |
+| Installed 180°-rotated boot logo | `a0c0b68ce1e98c7ac3f2f7d48316e8fa6b4a52269ba28e5c54b9bd1d4cac1256` |
 | Stock 250×120 battery bitmap | `ad6cf8475773544e1c17607bc112d8e4792fff0e8287d9cbd71b05d6403882aa` |
 | Installed 180°-rotated battery bitmap | `d8e015016621d75aa457467dca42f5d02b52a6983c69f11fb67cd0b1a45d8aea` |
 
@@ -95,11 +103,24 @@ whether the known reference hashes matched in the generated manifest.
 ## Kernel and environment decisions
 
 The alpha.1 assumption that the RG34XX kernel could safely consume an RG28XX
-DTB is retired. Alpha.3 builds Linux 4.9.170 from the public H700 Android BSP
+DTB is retired. Alpha.4 builds Linux 4.9.170 from the public H700 Android BSP
 and applies the repository panel patch. The gzip-wrapped kernel is validated
 for Android Binder, ashmem and the `fog_fj035fhd05_v1` driver name. The RG28XX
 DTB is compiled from source and installed into both boot consumers. The
 Mali-G31 module is built in the same tree so MODVERSIONS CRCs match.
+
+Alpha.4 also aligns the public defconfig with Android-compatible settings found
+in the known kernel: 100 Hz timing, Android cgroups/file handles, input polling,
+framebuffer helpers, forced module loading, and disabled initcall debug. The
+public tree still lacks the stock config's `AXP2202_POWER` implementation and
+newer sunxi-v2 audio stack; charging status and audio therefore remain explicit
+hardware-test gaps rather than claimed-working features.
+
+The `fog_fj035fhd05_v1` text is not a commercial panel-part identification. It
+is the driver string present in the known-working RG28XX stock DTB, while the
+RG28XX timing and initialization sequence are 480×640. Replacing it solely
+because the same label appears in unrelated products would discard the direct
+board evidence.
 
 The Android U-Boot environment and Andr36oid ramdisk remain unchanged, so the
 Android partition/root and `/init` contracts are preserved.
@@ -116,8 +137,8 @@ Android partition/root and `/init` contracts are preserved.
 - Bluetooth and camera HAL declarations are removed from the VINTF manifest.
 - Wi-Fi, Bluetooth, camera, touchscreen, and multitouch permission features
   are removed and explicitly marked unavailable.
-- `ro.sf.hwrotation=90` and a 180° battery-artwork correction reflect the first
-  real-device result. Both still require confirmation on the alpha.3 retest.
+- `ro.sf.hwrotation=90` plus 180° boot-logo and battery-artwork corrections
+  reflect real-device results. Android rotation still requires an alpha.4 boot.
 
 ## Automated validation completed
 
@@ -133,7 +154,8 @@ Android partition/root and `/init` contracts are preserved.
   invariants in CI.
 - Kernel patch applicability, pinned source/toolchain/DTS checks, source artifact
   marker validation, Mali architecture validation and source-build provenance.
-- Compact primary/backup GPT regeneration and 512 MiB userdata bounds.
+- Full native-layout validation plus compact GPT regression coverage. Compact
+  images remain a tooling experiment and are no longer published.
 
 ## Physical-device acceptance checklist
 
@@ -147,7 +169,8 @@ Use a spare card and record cold-boot and warm-reboot results.
    analog axes, and R2 fast-forward works.
 5. Speaker and headphone output work across cold boot and resume.
 6. TF1 boots reliably; TF2 mounts and survives repeated read/write cycles.
-7. First-boot `/data` expansion finishes once and later boots do not repeat it.
+7. If `/data` expands beyond its original 8 GiB, it finishes once and later
+   boots do not repeat it.
 8. USB charging, ADB, and MTP behave across disconnect/reconnect and reboot.
 9. Charge from low state while monitoring case temperature; verify charge
    indication and cutoff before any unattended charging.
@@ -161,8 +184,8 @@ Use a spare card and record cold-boot and warm-reboot results.
 ## Known gaps before release
 
 - Alpha.1 froze after reaching a rotated display; do not treat it as usable.
-- Alpha.3 source-built kernel/panel/DTB path and rotation fixes need physical
-  confirmation.
+- Alpha.3 stops at native layout validation; alpha.4's restored layout and
+  source-built kernel/panel/DTB path need physical confirmation.
 - Audio, charging/cutoff, thermal policy, USB resume, TF2, HDMI, and long-run
   stability need hardware validation.
 - Built-in networking is unavailable by hardware design. USB networking is

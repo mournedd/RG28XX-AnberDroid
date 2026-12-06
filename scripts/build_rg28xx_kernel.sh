@@ -38,11 +38,27 @@ patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0001-rg28xx
 export ARCH=arm64
 export CROSS_COMPILE="$TOOLCHAIN_PREFIX"
 make -C "$KERNEL_SOURCE" sun50iw9p1smp_h700_android_defconfig
-# This public defconfig leaves Motorcomm disabled while phy_device.c calls its
-# YT8511 helper unconditionally. Build it in to resolve the BSP's own link-time
-# dependency; RG28XX has no Ethernet PHY, so the driver remains dormant.
+# Match the Android-compatible settings embedded in the known-good H700 kernel
+# where this public BSP exposes the same symbols. Motorcomm is also required by
+# an unconditional helper reference in this source; RG28XX has no Ethernet PHY,
+# so that driver remains dormant.
 "$KERNEL_SOURCE/scripts/config" --file "$KERNEL_SOURCE/.config" \
-    --enable MOTORCOMM_PHY
+    --enable MOTORCOMM_PHY \
+    --enable FHANDLE \
+    --enable CGROUP_DEVICE \
+    --enable CGROUP_PERF \
+    --enable MODULE_FORCE_LOAD \
+    --disable HZ_300 \
+    --enable HZ_100 \
+    --set-val HZ 100 \
+    --set-str CMDLINE "earlyprintk=sunxi-uart,0x05000000 loglevel=8 initcall_debug=0 console=ttyS0 init=/init" \
+    --disable ANDROID_PARANOID_NETWORK \
+    --enable INPUT_POLLDEV \
+    --enable INPUT_JOYDEV \
+    --enable KEYBOARD_GPIO_POLLED \
+    --enable FB_CFB_FILLRECT \
+    --enable FB_CFB_COPYAREA \
+    --enable FB_CFB_IMAGEBLIT
 make -C "$KERNEL_SOURCE" olddefconfig
 
 for required in \
@@ -51,6 +67,18 @@ for required in \
     CONFIG_ZRAM=y \
     CONFIG_MODVERSIONS=y \
     CONFIG_MOTORCOMM_PHY=y \
+    CONFIG_FHANDLE=y \
+    CONFIG_CGROUP_DEVICE=y \
+    CONFIG_CGROUP_PERF=y \
+    CONFIG_MODULE_FORCE_LOAD=y \
+    CONFIG_HZ_100=y \
+    CONFIG_HZ=100 \
+    CONFIG_INPUT_POLLDEV=y \
+    CONFIG_INPUT_JOYDEV=y \
+    CONFIG_KEYBOARD_GPIO_POLLED=y \
+    CONFIG_FB_CFB_FILLRECT=y \
+    CONFIG_FB_CFB_COPYAREA=y \
+    CONFIG_FB_CFB_IMAGEBLIT=y \
     'CONFIG_SUNXI_GPU_TYPE="mali-g31"'
 do
     grep -Fqx "$required" "$KERNEL_SOURCE/.config" || {

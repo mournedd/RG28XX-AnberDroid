@@ -42,6 +42,8 @@ EXPECTED_PARTITIONS = (
     ("userdata", 3_510_632_448, 8_589_934_592),
 )
 MIN_USERDATA_BYTES = 512 * 1024 * 1024
+EXPECTED_RAW_BYTES = 12_101_615_616
+EXPECTED_BACKUP_GPT_LBA = EXPECTED_RAW_BYTES // SECTOR_SIZE - 1
 
 KNOWN_DONOR_HASHES = {
     "boot0": "5defacaa2840dd31271c02138357465a41cf412b8b6ccf88bc616296c8834d05",
@@ -510,6 +512,42 @@ def compact_userdata(image_path: Path, target_bytes: int) -> dict[str, object]:
     }
 
 
+def record_full_layout(image_path: Path) -> dict[str, object]:
+    """Validate and describe the original layout required by the native handoff."""
+    with image_path.open("rb") as image:
+        partitions = verify_android_layout(image)
+        filesystem_bytes = ext4_filesystem_bytes(
+            image, EXPECTED_PARTITIONS[-1][1]
+        )
+        image.seek(SECTOR_SIZE)
+        primary = image.read(SECTOR_SIZE)
+        if len(primary) != SECTOR_SIZE or primary[:8] != b"EFI PART":
+            raise PortError("missing primary GPT header")
+        backup_gpt_lba = struct.unpack_from("<Q", primary, 32)[0]
+
+    raw_image_bytes = image_path.stat().st_size
+    if backup_gpt_lba != EXPECTED_BACKUP_GPT_LBA:
+        raise PortError(
+            "native handoff requires the original backup GPT at LBA "
+            f"{EXPECTED_BACKUP_GPT_LBA}, found {backup_gpt_lba}"
+        )
+    if raw_image_bytes != EXPECTED_RAW_BYTES:
+        raise PortError(
+            "native handoff requires the original "
+            f"{EXPECTED_RAW_BYTES}-byte image, found {raw_image_bytes} bytes"
+        )
+
+    return {
+        "partitions": partitions,
+        "raw_image_bytes": raw_image_bytes,
+        "userdata_partition_bytes": partitions[-1]["bytes"],
+        "userdata_filesystem_bytes": filesystem_bytes,
+        "backup_gpt_lba": backup_gpt_lba,
+        "compacted_userdata": False,
+        "startup_layout": "andr36oid-v43-native",
+    }
+
+
 class Fat16Image:
     """Minimal FAT16 reader/writer used for same-size boot artwork replacement."""
 
@@ -746,15 +784,16 @@ def validate_bmp(
 
 
 def rotate_bmp_180(data: bytes) -> bytes:
-    """Rotate an uncompressed 24/32-bit BMP while preserving its header."""
+    """Rotate an RGB or 32-bit bitfield BMP while preserving its header."""
 
     if len(data) < 54 or data[:2] != b"BM":
         raise PortError("cannot rotate data that is not a BMP image")
     pixel_offset = struct.unpack_from("<I", data, 10)[0]
     width, height, planes, bits = struct.unpack_from("<iiHH", data, 18)
     compression = struct.unpack_from("<I", data, 30)[0]
-    if width <= 0 or height == 0 or planes != 1 or bits not in (24, 32) or compression != 0:
-        raise PortError("only uncompressed 24/32-bit BMP rotation is supported")
+    supported_pixels = compression == 0 or (bits == 32 and compression == 3)
+    if width <= 0 or height == 0 or planes != 1 or bits not in (24, 32) or not supported_pixels:
+        raise PortError("only RGB 24/32-bit or 32-bit bitfield BMP rotation is supported")
     bytes_per_pixel = bits // 8
     row_bytes = width * bytes_per_pixel
     row_stride = align(row_bytes, 4)
@@ -935,8 +974,10 @@ def prepare_board(
             }
         )
 
-    bootlogo = validate_bmp(selected_bootlogo, 640, 480, 32)
-    donor_hashes["bootlogo"] = sha256_bytes(bootlogo)
+    bootlogo_source = validate_bmp(selected_bootlogo, 640, 480, 32)
+    bootlogo = rotate_bmp_180(bootlogo_source)
+    donor_hashes["bootlogo_source"] = sha256_bytes(bootlogo_source)
+    donor_hashes["bootlogo_installed"] = sha256_bytes(bootlogo)
 
     with image_path.open("r+b") as image:
         partitions = verify_android_layout(image)
@@ -998,6 +1039,7 @@ def prepare_board(
         "donor_hashes": donor_hashes,
         "recognized_reference_hashes": recognized,
         "bootlogo_source": selected_bootlogo.name,
+        "bootlogo_rotation_degrees": 180,
         "battery_rotation_degrees": 180 if stock is not None else 0,
         "android_hwrotation": 90,
         "preserved_android_env_partition": True,
@@ -1077,7 +1119,7 @@ PROPERTY_SETS = {
         "ro.product.manufacturer": "Anbernic",
         "ro.product.model": "RG28XX",
         "ro.product.name": "rg28xx",
-        "ro.andr36oid.version": "rg28xx-port-v3",
+        "ro.andr36oid.version": "rg28xx-port-v4",
     },
 }
 
@@ -1352,6 +1394,18 @@ def command_compact_userdata(args) -> dict[str, object]:
     return result
 
 
+def command_record_full_layout(args) -> dict[str, object]:
+    result = record_full_layout(args.image)
+    if args.manifest:
+        try:
+            manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as error:
+            raise PortError(f"invalid board manifest: {error}") from error
+        manifest.update(result)
+        args.manifest.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return result
+
+
 def command_finalize_manifest(args) -> dict[str, object]:
     try:
         data = json.loads(args.board_manifest.read_text(encoding="utf-8"))
@@ -1459,6 +1513,14 @@ def build_parser() -> argparse.ArgumentParser:
     compact_parser.add_argument("--size-mib", type=int, default=512)
     compact_parser.add_argument("--manifest", type=Path)
     compact_parser.set_defaults(handler=command_compact_userdata)
+
+    full_layout_parser = subparsers.add_parser(
+        "record-full-layout",
+        help="validate and record the original GPT layout required by native startup",
+    )
+    full_layout_parser.add_argument("image", type=Path)
+    full_layout_parser.add_argument("--manifest", type=Path)
+    full_layout_parser.set_defaults(handler=command_record_full_layout)
 
     manifest_parser = subparsers.add_parser(
         "finalize-manifest", help="add final image metadata to a board manifest"

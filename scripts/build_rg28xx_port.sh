@@ -10,8 +10,8 @@ BASE_IMAGE may be a raw .img or gzip-compressed .img.gz using the Andr36oid
 eight-partition layout. RG28XX_FIRMWARE should be an RG28XX stock raw image;
 only boot0, U-Boot and battery artwork are retained from it. The kernel, both
 DTB copies, and the matching Mali module must be supplied by the source build.
-The output is pre-rooted with the supplied official Magisk APK and its 512 MiB
-userdata seed expands to fill the card during first boot.
+The output is pre-rooted with the supplied official Magisk APK. It preserves
+the complete V43 GPT and 8 GiB userdata partition required by native startup.
 EOF
 }
 
@@ -396,14 +396,12 @@ MAGISK_BOOT_OUTPUT_NAME="$(basename "$MAGISK_BOOT_OUTPUT")"
 )
 MAGISK_BOOT_CHECKSUM_CREATED=1
 
-echo "[8/10] Compacting userdata seed to a 512 MiB partition"
+echo "[8/10] Validating the full native startup layout"
 LOOP_USERDATA="$(losetup --find --show --offset 3510632448 --sizelimit 8589934592 "$RAW")"
 check_ext4 "$LOOP_USERDATA"
-resize2fs "$LOOP_USERDATA" 496M
-check_ext4 "$LOOP_USERDATA"
 losetup -d "$LOOP_USERDATA"; LOOP_USERDATA=
-python3 "$SCRIPT_DIR/rg28xx_image.py" compact-userdata "$RAW" \
-    --size-mib 512 --manifest "$BOARD_MANIFEST" >/dev/null
+python3 "$SCRIPT_DIR/rg28xx_image.py" record-full-layout "$RAW" \
+    --manifest "$BOARD_MANIFEST" >/dev/null
 
 echo "[9/10] Compressing the flashable image"
 gzip -n -9 -c "$RAW" > "$PARTIAL_OUTPUT"

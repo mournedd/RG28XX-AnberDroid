@@ -171,6 +171,17 @@ class DonorAndFatTests(unittest.TestCase):
         self.assertEqual(rotated[54:], bytes((12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3)))
         self.assertEqual(port.rotate_bmp_180(rotated), original)
 
+    def test_bmp_rotation_accepts_32_bit_bitfields(self) -> None:
+        header = bytearray(54)
+        header[:2] = b"BM"
+        struct.pack_into("<I", header, 2, 70)
+        struct.pack_into("<I", header, 10, 54)
+        struct.pack_into("<I", header, 14, 40)
+        struct.pack_into("<iiHH", header, 18, 2, 2, 1, 32)
+        struct.pack_into("<I", header, 30, 3)
+        original = bytes(header) + bytes(range(16))
+        self.assertEqual(port.rotate_bmp_180(port.rotate_bmp_180(original)), original)
+
     def test_fat16_allocates_clusters_when_file_grows(self) -> None:
         fat = port.Fat16Image(bytes(self.make_fat16()))
         replacement = bytes((index % 251 for index in range(700)))
@@ -188,9 +199,8 @@ class DonorAndFatTests(unittest.TestCase):
 
 class LayoutAndPatchTests(unittest.TestCase):
     def write_gpt(self, path: Path) -> None:
-        # The production Andr36oid GPT exposes exactly eight entries.  Keep the
-        # fixture aligned with that geometry because the compact image ends
-        # immediately after its relocated backup entry table and header.
+        # The production Andr36oid GPT exposes exactly eight entries. Keep the
+        # fixture aligned with the complete layout required by native startup.
         entries = bytearray(8 * 128)
         for index, (name, offset, size) in enumerate(port.EXPECTED_PARTITIONS):
             entry = index * 128
@@ -207,9 +217,9 @@ class LayoutAndPatchTests(unittest.TestCase):
         struct.pack_into("<I", header, 8, 0x00010000)
         struct.pack_into("<I", header, 12, 92)
         struct.pack_into("<Q", header, 24, 1)
-        struct.pack_into("<Q", header, 32, 23_632_895)
+        struct.pack_into("<Q", header, 32, port.EXPECTED_BACKUP_GPT_LBA)
         struct.pack_into("<Q", header, 40, 34)
-        struct.pack_into("<Q", header, 48, 23_632_862)
+        struct.pack_into("<Q", header, 48, port.EXPECTED_BACKUP_GPT_LBA - 3)
         header[56:72] = b"rg28xx-test-guid"
         struct.pack_into("<QIII", header, 72, 2, 8, 128, zlib.crc32(entries) & 0xFFFFFFFF)
         crc_header = bytearray(header)
@@ -217,7 +227,7 @@ class LayoutAndPatchTests(unittest.TestCase):
         struct.pack_into("<I", header, 16, zlib.crc32(crc_header) & 0xFFFFFFFF)
 
         with path.open("wb") as image:
-            image.truncate(port.EXPECTED_PARTITIONS[-1][1] + port.EXPECTED_PARTITIONS[-1][2])
+            image.truncate(port.EXPECTED_RAW_BYTES)
             image.seek(512)
             image.write(header)
             image.seek(1024)
@@ -230,6 +240,26 @@ class LayoutAndPatchTests(unittest.TestCase):
             with image_path.open("rb") as image:
                 partitions = port.verify_android_layout(image)
             self.assertEqual(partitions[-1]["name"], "userdata")
+
+    def test_record_full_layout_preserves_native_handoff_geometry(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            image_path = Path(directory) / "full.img"
+            self.write_gpt(image_path)
+            superblock = bytearray(1024)
+            struct.pack_into("<I", superblock, 0x04, (8 * 1024 * 1024 * 1024) // 4096)
+            struct.pack_into("<I", superblock, 0x18, 2)
+            superblock[0x38:0x3A] = b"\x53\xef"
+            with image_path.open("r+b") as image:
+                image.seek(port.EXPECTED_PARTITIONS[-1][1] + 1024)
+                image.write(superblock)
+
+            result = port.record_full_layout(image_path)
+            self.assertEqual(result["raw_image_bytes"], port.EXPECTED_RAW_BYTES)
+            self.assertEqual(
+                result["backup_gpt_lba"], port.EXPECTED_BACKUP_GPT_LBA
+            )
+            self.assertEqual(result["startup_layout"], "andr36oid-v43-native")
+            self.assertFalse(result["compacted_userdata"])
 
     def test_compact_userdata_relocates_backup_gpt(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -389,7 +419,7 @@ class LayoutAndPatchTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn("contents: write", workflow)
-        self.assertIn("RELEASE_TAG: v1.0.0-alpha.3", workflow)
+        self.assertIn("RELEASE_TAG: v1.0.0-alpha.4", workflow)
         self.assertIn("baseos-rg28xx-1.5.4.img.zip", workflow)
         self.assertNotIn("inputs.use_donor_kernel", workflow)
         self.assertIn('git push --force origin "refs/tags/${RELEASE_TAG}"', workflow)
@@ -418,12 +448,22 @@ class LayoutAndPatchTests(unittest.TestCase):
         self.assertIn("--kernel-dtb work/kernel/rg28xx.dtb", workflow)
         self.assertIn("--mali-module work/kernel/mali_kbase.ko", workflow)
         self.assertIn("Magisk-v31.1.apk", workflow)
-        self.assertIn("4047504896", workflow)
+        self.assertIn("12101615616", workflow)
         kernel_builder = (REPO_ROOT / "scripts/build_rg28xx_kernel.sh").read_text(
             encoding="utf-8"
         )
         self.assertIn("--enable MOTORCOMM_PHY", kernel_builder)
         self.assertIn("CONFIG_MOTORCOMM_PHY=y", kernel_builder)
+        for marker in (
+            "--enable FHANDLE",
+            "--enable CGROUP_DEVICE",
+            "--enable CGROUP_PERF",
+            "--enable HZ_100",
+            "--enable INPUT_JOYDEV",
+            "--enable KEYBOARD_GPIO_POLLED",
+            "CONFIG_HZ=100",
+        ):
+            self.assertIn(marker, kernel_builder)
 
     def test_rg28xx_panel_stream_matches_documented_firmware_sequence(self) -> None:
         source = (REPO_ROOT / "kernel/panel/rg28xx_panel.c").read_text(encoding="utf-8")
