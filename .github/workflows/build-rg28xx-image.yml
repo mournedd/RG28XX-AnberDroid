@@ -87,9 +87,9 @@ jobs:
       MAGISK_URL: https://github.com/topjohnwu/Magisk/releases/download/v31.1/Magisk-v31.1.apk
       MAGISK_SHA256: 89cefac0a318afa39fb3880c45c87b036c05bc1ebf02a7a715b7f8d7c26ac6e7
       MAGISK_VERSION: v31.1
-      OUTPUT_NAME: RG28XX-Andr36oid-Android11-port-v4
-      RELEASE_TAG: v1.0.0-alpha.4
-      RELEASE_TITLE: RG28XX Andr36oid Android 11 Port v4 (Native Handoff Fix Test)
+      OUTPUT_NAME: RG28XX-Andr36oid-Android11-port-v5
+      RELEASE_TAG: v1.0.0-alpha.5
+      RELEASE_TITLE: RG28XX Andr36oid Android 11 Port v5 (Display ABI Fix Test)
 
     steps:
       - name: Check out port source

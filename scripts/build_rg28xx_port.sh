@@ -347,7 +347,8 @@ find "$VENDOR_ROOT/bin" -maxdepth 1 -type f -name 'rg28xx-*.sh' -exec chmod 0755
 find "$VENDOR_ROOT/etc" -type f \
     \( -name 'rg28xx-*' -o -name 'Anbernic_RG28XX_Controller.kl' -o -name 'ANBERNIC-keys.kl' \
        -o -name 'axp2202-pek.kl' -o -name 'gameconsole_unavailable_features.xml' \
-       -o -name 'fstab.sun50iw9p1' -o -path '*/rg28xx/retroarch/*' \) \
+       -o -name 'fstab.sun50iw9p1' -o -path '*/rg28xx/retroarch/*' \
+       -o -path '*/dispconfigs/homlet-default.json' \) \
     -exec chown 0:0 {} + -exec chmod 0644 {} +
 set_selinux u:object_r:vendor_file:s0 \
     "$VENDOR_ROOT"/bin/rg28xx-*.sh \
@@ -358,7 +359,8 @@ while IFS= read -r -d '' file; do
 done < <(find "$VENDOR_ROOT/etc" -type f \
     \( -name 'rg28xx-*' -o -name 'Anbernic_RG28XX_Controller.kl' -o -name 'ANBERNIC-keys.kl' \
        -o -name 'axp2202-pek.kl' -o -name 'gameconsole_unavailable_features.xml' \
-       -o -name 'fstab.sun50iw9p1' -o -path '*/rg28xx/retroarch/*' \) -print0)
+       -o -name 'fstab.sun50iw9p1' -o -path '*/rg28xx/retroarch/*' \
+       -o -path '*/dispconfigs/homlet-default.json' \) -print0)
 
 sync
 umount "$MNT_PRODUCT"; MOUNTED_PRODUCT=0

@@ -6,13 +6,12 @@ board-specific boot component, applies an RG28XX Android hardware overlay,
 removes services for hardware the RG28XX does not have, and emits a complete
 flashable image with a checksum and provenance manifest.
 
-The alpha.3 physical-device log reached the source-built kernel's PID 1 with the
-RG28XX framebuffer and all eight SD partitions present. It then stopped at
-`NATIVE_HANDOFF_STOP=boot-layout-validation`: the inherited Andr36oid startup
-wrapper rejected alpha.3's compact userdata/GPT before Android could run.
-Alpha.4 restores the complete native V43 layout and rotates the inverted early
-boot splash. It remains a hardware-test image, not a successful-boot claim. Use
-a spare card.
+Alpha.4 passes native-layout validation, mounts and expands `/data`, loads the
+source-built Mali-G31 module, and starts Android's SystemServer. Its physical
+test also exposed three display faults: an inherited 720×480 HWC override on a
+480×640 panel, non-stock LCD timing, and a missing vsync-timestamp kernel ABI.
+Alpha.5 repairs those paths and reverses the still-wrong Android rotation. It
+remains a hardware-test image, not a usable-display claim. Use a spare card.
 
 ## What the port changes
 
@@ -22,6 +21,8 @@ a spare card.
   Andr36oid's Android ramdisk.
 - Installs the source-compiled DTB into both Android boot and the U-Boot package,
   plus the matching source-built `mali_kbase.ko`.
+- Uses the stock RG28XX panel timing in the compiled source DTB, exposes native
+  480×640 scanout to HWC, and implements its expected vsync-timestamp ioctl.
 - Preserves the Android U-Boot environment and verified load addresses.
 - Installs 180°-corrected 640×480 boot-logo and 250×120 battery bitmaps, safely
   growing their FAT16 cluster chains for the larger RG28XX 32-bit images.
@@ -89,17 +90,17 @@ sudo scripts/build_rg28xx_port.sh \
   --mali-module dist-kernel/mali_kbase.ko \
   RG34XXSP-Andr36oid-Android11-v43-complete.img.gz \
   baseos-rg28xx.img \
-  RG28XX-Andr36oid-Android11-port-v4.img.gz
+  RG28XX-Andr36oid-Android11-port-v5.img.gz
 ```
 
 The builder refuses an unexpected GPT layout or malformed donor, modifies a
 temporary image rather than the input, runs `e2fsck` on every changed ext4
 partition, and refuses to overwrite an existing output. It creates:
 
-- `RG28XX-Andr36oid-Android11-port-v4.img.gz` and checksum
-- `RG28XX-Andr36oid-Android11-port-v4.manifest.json`
-- `RG28XX-Andr36oid-Android11-port-v4.stock-boot.img` and checksum
-- `RG28XX-Andr36oid-Android11-port-v4.magisk-boot.img` and checksum
+- `RG28XX-Andr36oid-Android11-port-v5.img.gz` and checksum
+- `RG28XX-Andr36oid-Android11-port-v5.manifest.json`
+- `RG28XX-Andr36oid-Android11-port-v5.stock-boot.img` and checksum
+- `RG28XX-Andr36oid-Android11-port-v5.magisk-boot.img` and checksum
 - source-build provenance and the exact kernel configuration
 
 The source-built kernel is Linux 4.9.170 and contains Android Binder, ashmem and
@@ -116,7 +117,7 @@ repository secrets are required.
 
 1. Open **Actions → Build RG28XX flashable image → Run workflow**.
 2. Start the workflow on `main`.
-3. Download the alpha.4 artifact from the completed workflow run.
+3. Download the alpha.5 artifact from the completed workflow run.
 
 The build is manual only: it never mounts an image supplied by an untrusted
 pull request. The downloaded V43 image must match
@@ -141,8 +142,8 @@ repository hardware invariants. The same checks run in GitHub Actions.
 1. Verify the generated SHA-256 file.
 2. Flash the `.img.gz` to a spare 16 GB or larger microSD with balenaEtcher,
    Rufus, Raspberry Pi Imager, or `dd`/`gzip` on Linux.
-3. Confirm the artifact is alpha.4 or newer; alpha.3 stops before Android at
-   native layout validation.
+3. Confirm the artifact is alpha.5 or newer; alpha.4 reaches Android but has a
+   corrupted and incorrectly rotated display.
 4. Insert it in TF1 and keep external power connected for the first boot.
 5. Allow any first-boot storage expansion to finish before powering off.
 6. Work through the hardware checklist in `PORTING_NOTES.md` before trusting

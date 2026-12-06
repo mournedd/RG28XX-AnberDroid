@@ -15,7 +15,8 @@ TOOLCHAIN_PREFIX="$(realpath "$2")"
 DTS_SOURCE="$(realpath "$3")"
 OUTPUT_DIR="$(realpath -m "$4")"
 EXPECTED_COMMIT=0cd0547ea405b84b5b60fbc92978ac1bc2b68055
-EXPECTED_DTS_SHA256=0f40677ff8a4440af8e105b2be433b1aec0e04258cbc0c53c4f05f7c458698dd
+EXPECTED_DTS_SOURCE_SHA256=0f40677ff8a4440af8e105b2be433b1aec0e04258cbc0c53c4f05f7c458698dd
+EXPECTED_DTS_SHA256=333c4442b2eba05223ba3091a36136bc5440a2a3e865ccd5bdf4e0096a56cd86
 
 [ -d "$KERNEL_SOURCE/.git" ] || { echo "ERROR: kernel source is not a Git checkout" >&2; exit 2; }
 [ -x "${TOOLCHAIN_PREFIX}gcc" ] || { echo "ERROR: cross compiler not found: ${TOOLCHAIN_PREFIX}gcc" >&2; exit 2; }
@@ -24,7 +25,7 @@ EXPECTED_DTS_SHA256=0f40677ff8a4440af8e105b2be433b1aec0e04258cbc0c53c4f05f7c4586
     echo "ERROR: kernel checkout is not the reviewed H700 source commit" >&2
     exit 2
 }
-printf '%s  %s\n' "$EXPECTED_DTS_SHA256" "$DTS_SOURCE" | sha256sum --check --strict
+printf '%s  %s\n' "$EXPECTED_DTS_SOURCE_SHA256" "$DTS_SOURCE" | sha256sum --check --strict
 case "$("${TOOLCHAIN_PREFIX}gcc" -dumpversion)" in
     5.3.1) ;;
     *) echo "ERROR: RG28XX kernel requires the pinned Linaro GCC 5.3.1 toolchain" >&2; exit 2 ;;
@@ -34,6 +35,9 @@ PANEL_DIR="$KERNEL_SOURCE/drivers/video/fbdev/sunxi/disp2/disp/lcd"
 install -m 0644 "$REPO_ROOT/kernel/panel/rg28xx_panel.c" "$PANEL_DIR/rg28xx_panel.c"
 install -m 0644 "$REPO_ROOT/kernel/panel/rg28xx_panel.h" "$PANEL_DIR/rg28xx_panel.h"
 patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0001-rg28xx-panel.patch"
+patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0003-allwinner-vsync-timestamp-compat.patch"
+patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0002-rg28xx-stock-panel-timing.patch"
+printf '%s  %s\n' "$EXPECTED_DTS_SHA256" "$DTS_SOURCE" | sha256sum --check --strict
 
 export ARCH=arm64
 export CROSS_COMPILE="$TOOLCHAIN_PREFIX"

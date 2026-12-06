@@ -1,0 +1,18 @@
+{
+    "DisplayEngineVersion": 2,
+    "DisplayNumber": 1,
+    "Display0": {
+        "InterfaceType": "LCD",
+        "DisplayEnginePortId": 0,
+        "OverrideFramebufferSize": 0,
+        "FramebufferWidth": 480,
+        "FramebufferHeight": 640,
+        "DpiX": 160,
+        "DpiY": 160,
+        "HotplugSupported": 0,
+        "AfbcSupported": 0,
+        "HardwareRotateSupported": 0,
+        "BandwidthLimited": 338800,
+        "DefaultOutputMode": 0
+    }
+}

@@ -1041,7 +1041,7 @@ def prepare_board(
         "bootlogo_source": selected_bootlogo.name,
         "bootlogo_rotation_degrees": 180,
         "battery_rotation_degrees": 180 if stock is not None else 0,
-        "android_hwrotation": 90,
+        "android_hwrotation": 270,
         "preserved_android_env_partition": True,
         "preserved_android_ramdisk": True,
         "source_built_kernel_and_dtb": source_built,
@@ -1067,8 +1067,8 @@ PROPERTY_SETS = {
         "ro.product.vendor.model": "RG28XX",
         "ro.product.vendor.name": "rg28xx",
         "ro.product.board": "rg28xx",
-        "ro.vendor.rg28xx.port_revision": "1",
-        "ro.sf.hwrotation": "90",
+        "ro.vendor.rg28xx.port_revision": "5",
+        "ro.sf.hwrotation": "270",
         "persist.logd.size": "262144",
         "ro.logd.size.stats": "65536",
     },
@@ -1119,7 +1119,7 @@ PROPERTY_SETS = {
         "ro.product.manufacturer": "Anbernic",
         "ro.product.model": "RG28XX",
         "ro.product.name": "rg28xx",
-        "ro.andr36oid.version": "rg28xx-port-v4",
+        "ro.andr36oid.version": "rg28xx-port-v5",
     },
 }
 
@@ -1197,6 +1197,9 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
         repo_root / "scripts/patch_magisk_boot.sh",
         repo_root / "kernel/panel/rg28xx_panel.c",
         repo_root / "kernel/patches/0001-rg28xx-panel.patch",
+        repo_root / "kernel/patches/0002-rg28xx-stock-panel-timing.patch",
+        repo_root / "kernel/patches/0003-allwinner-vsync-timestamp-compat.patch",
+        repo_root / "devices/rg28xx/vendor/etc/dispconfigs/homlet-default.json",
     ]
     missing = [str(path.relative_to(repo_root)) for path in required if not path.is_file()]
     if missing:
@@ -1209,6 +1212,13 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
         raise PortError(f"RG28XX init still contains unsupported hardware: {', '.join(found)}")
     if "RG28XX_VENDOR_REVISION" not in init_text or "rg28xx-hidl-memory" not in init_text:
         raise PortError("RG28XX init is missing its board identity or video allocator service")
+
+    display_config = json.loads(required[-1].read_text(encoding="utf-8"))
+    display0 = display_config.get("Display0", {})
+    if display0.get("OverrideFramebufferSize") != 0:
+        raise PortError("RG28XX display config still overrides the native framebuffer")
+    if (display0.get("FramebufferWidth"), display0.get("FramebufferHeight")) != (480, 640):
+        raise PortError("RG28XX display config is not the native 480x640 scanout")
 
     keylayout = required[1].read_text(encoding="utf-8")
     forbidden_input = ("BUTTON_THUMBL", "BUTTON_THUMBR", "axis 0x02", "axis 0x03")

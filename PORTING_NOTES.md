@@ -8,19 +8,21 @@ those credits.
 
 Alpha.1 failed its first physical RG28XX test on 2 December 2026. Alpha.3 was
 tested on 6 December 2026. Its source-built kernel reached PID 1, exposed
-`mmcblk0p1` through `mmcblk0p8`, and initialized a 480×640 framebuffer. The
-saved boot report then recorded:
+`mmcblk0p1` through `mmcblk0p8`, and initialized a 480×640 framebuffer, but its
+compact GPT failed the inherited native validator. Alpha.4 restored the full
+layout and the new physical report records:
 
 ```
-STARTUP_LAYOUT_VALID=0 ... DATA_FIRST=6856704 DATA_LAST=7905279
-NATIVE_HANDOFF_STOP=boot-layout-validation errno=2 (No such file or directory)
+STARTUP_LAYOUT_VALID=1 FAT_SECTORS=262144 GPT_ENTRIES=8
+DATA_FIRST=6856704 DATA_LAST=23633919
 ```
 
-This isolates the current boot blocker: alpha.3's compact 512 MiB userdata
-partition changed the GPT contract before Android init could run. It does not
-implicate Magisk, the Android ramdisk, or missing SD/framebuffer initialization.
-Alpha.4 restores the complete V43 layout and rotates the inverted early splash.
-This is testable, not a successful-boot claim.
+Alpha.4 mounts and expands userdata, loads the source-built Mali module, and
+reaches SystemServer. Its display is severely line-corrupted and remains
+rotated. Logs isolate an inherited 720×480 HWC override on the 480×640 panel,
+non-stock source-DTS timing, and a missing Allwinner vsync-timestamp ioctl.
+Alpha.5 repairs those three paths and changes Android rotation to 270°. This is
+testable, not a usable-display claim.
 
 ## Hardware delta
 
@@ -28,7 +30,7 @@ This is testable, not a successful-boot claim.
 |---|---|---|
 | SoC | Allwinner H700 | Builds the Android H700 4.9 kernel from pinned source |
 | RAM | 1 GiB | Installs the bounded `1gb-rg28xx` ART heap profile |
-| Panel | 480×640 framebuffer, landscape 640×480 UI; `fog_fj035fhd05_v1` | Adds the BSP panel driver, compiles both DTB copies, sets `ro.sf.hwrotation=90`, and flips early artwork 180° |
+| Panel | 480×640 framebuffer, landscape 640×480 UI; `fog_fj035fhd05_v1` | Adds the BSP panel driver, compiles both DTB copies with stock timing, disables the 720×480 HWC override, sets `ro.sf.hwrotation=270`, and flips early artwork 180° |
 | Controller | Digital D-pad, A/B/X/Y, L1/R1/L2/R2, Start/Select/Menu | Installs GPIO key layouts; removes stick/L3/R3 mappings |
 | Wireless | No built-in Wi-Fi or Bluetooth | Removes startup, VINTF, and advertised features |
 | Lid sensor | None | Removes the RG34XX SP Hall/lid service |
@@ -74,7 +76,10 @@ Source-built kernel inputs:
   `1941dcf6229d6706bcb89b7976d5d43d170efdd17c27d5fe1738e7ecf22adc37`
 - RG28XX DTS source: `knulli-cfw/knulli-linux`, commit
   `57afa662009641d181f57241bcc480119b131530`, source SHA-256
-  `0f40677ff8a4440af8e105b2be433b1aec0e04258cbc0c53c4f05f7c458698dd`
+  `0f40677ff8a4440af8e105b2be433b1aec0e04258cbc0c53c4f05f7c458698dd`;
+  alpha.5 applies the known-stock RG28XX LCD timing patch and verifies patched
+  source SHA-256
+  `333c4442b2eba05223ba3091a36136bc5440a2a3e865ccd5bdf4e0096a56cd86`
 
 Boot0, U-Boot and battery-artwork firmware source:
 
@@ -103,13 +108,13 @@ whether the known reference hashes matched in the generated manifest.
 ## Kernel and environment decisions
 
 The alpha.1 assumption that the RG34XX kernel could safely consume an RG28XX
-DTB is retired. Alpha.4 builds Linux 4.9.170 from the public H700 Android BSP
-and applies the repository panel patch. The gzip-wrapped kernel is validated
+DTB is retired. Alpha.5 builds Linux 4.9.170 from the public H700 Android BSP
+and applies the repository panel and display-ABI patches. The gzip-wrapped kernel is validated
 for Android Binder, ashmem and the `fog_fj035fhd05_v1` driver name. The RG28XX
 DTB is compiled from source and installed into both boot consumers. The
 Mali-G31 module is built in the same tree so MODVERSIONS CRCs match.
 
-Alpha.4 also aligns the public defconfig with Android-compatible settings found
+Alpha.5 also aligns the public defconfig with Android-compatible settings found
 in the known kernel: 100 Hz timing, Android cgroups/file handles, input polling,
 forced module loading, and disabled initcall debug. The
 public tree still lacks the stock config's `AXP2202_POWER` implementation and
@@ -137,8 +142,12 @@ Android partition/root and `/init` contracts are preserved.
 - Bluetooth and camera HAL declarations are removed from the VINTF manifest.
 - Wi-Fi, Bluetooth, camera, touchscreen, and multitouch permission features
   are removed and explicitly marked unavailable.
-- `ro.sf.hwrotation=90` plus 180° boot-logo and battery-artwork corrections
-  reflect real-device results. Android rotation still requires an alpha.4 boot.
+- The inherited `/vendor/etc/dispconfigs/homlet-default.json` forced 720×480
+  scanout. Alpha.5 replaces it with native 480×640 and disables the override.
+- `ro.sf.hwrotation=270` is the inverse of alpha.4's physically wrong 90°
+  setting. Boot-logo and battery-artwork corrections remain separate at 180°.
+- The alpha.4 normal boot reaches SystemServer, but Magisk aborts on missing
+  preinit userdata and unknown sepolicy; root is not yet claimed working.
 
 ## Automated validation completed
 
@@ -184,8 +193,11 @@ Use a spare card and record cold-boot and warm-reboot results.
 ## Known gaps before release
 
 - Alpha.1 froze after reaching a rotated display; do not treat it as usable.
-- Alpha.3 stops at native layout validation; alpha.4's restored layout and
-  source-built kernel/panel/DTB path need physical confirmation.
+- Alpha.4 reaches Android but has severe display corruption and wrong rotation;
+  alpha.5's native HWC geometry, stock panel timing, vsync ABI, and 270°
+  rotation need physical confirmation.
+- Alpha.4 repeatedly crashes the KeyMint service on missing
+  `AParcel_markSensitive`, and its primary audio HAL returns `EINVAL`.
 - Audio, charging/cutoff, thermal policy, USB resume, TF2, HDMI, and long-run
   stability need hardware validation.
 - Built-in networking is unavailable by hardware design. USB networking is

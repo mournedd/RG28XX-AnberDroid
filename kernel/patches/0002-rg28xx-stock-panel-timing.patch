@@ -1,0 +1,22 @@
+--- a/rg28xx.dts
++++ b/rg28xx.dts
+@@ -3851,8 +3851,8 @@
+ 			lcd_pwm_freq = <0xc350>;
+ 			lcd_pwm_pol = <0x01>;
+ 			lcd_pwm_max_limit = <0xff>;
+-			lcd_hbp = <0x38>;
+-			lcd_ht = <0x24a>;
++			lcd_hbp = <0x42>;
++			lcd_ht = <0x25e>;
+ 			lcd_hspw = <0x06>;
+ 			lcd_vbp = <0x1a>;
+ 			lcd_vt = <0x2ae>;
+@@ -3860,7 +3860,7 @@
+ 			lcd_lvds_if = <0x00>;
+ 			lcd_lvds_colordepth = <0x00>;
+ 			lcd_lvds_mode = <0x00>;
+-			lcd_frm = <0x00>;
++			lcd_frm = <0x01>;
+ 			lcd_hv_clk_phase = <0x00>;
+ 			lcd_hv_sync_polarity = <0x00>;
+ 			lcd_gamma_en = <0x00>;

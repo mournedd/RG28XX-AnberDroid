@@ -1,0 +1,68 @@
+--- a/include/video/sunxi_display2.h
++++ b/include/video/sunxi_display2.h
+@@ -851,6 +851,7 @@ enum tag_DISP_CMD {
+ 	DISP_DEVICE_GET_CONFIG = 0x15,
+ 	DISP_SET_KSC_PARA = 0x16,
+ 	DISP_RTWB_COMMIT = 0x17,
++	DISP_GET_VSYNC_TIMESTAMP = 0x18,
+ 
+ 	/* ----layer---- */
+ 	DISP_LAYER_ENABLE = 0x40,
+@@ -966,6 +967,11 @@ struct disp_ksc_info {
+ 	unsigned int direction;
+ };
+ 
++struct disp_vsync_timestame {
++	int disp;
++	long long timestamp;
++};
++
+ #define FBIOGET_LAYER_HDL_0 0x4700
+ #define FBIOGET_LAYER_HDL_1 0x4701
+ 
+--- a/drivers/video/fbdev/sunxi/disp2/disp/dev_disp.c
++++ b/drivers/video/fbdev/sunxi/disp2/disp/dev_disp.c
+@@ -3200,7 +3200,8 @@ long disp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+ 	ubuffer[2] = (*(unsigned long *)(karg + 2));
+ 	ubuffer[3] = (*(unsigned long *)(karg + 3));
+ 
+-	if (ubuffer[0] < num_screens)
++	if (ubuffer[0] < num_screens &&
++	    cmd != DISP_GET_VSYNC_TIMESTAMP)
+ 		mgr = g_disp_drv.mgr[ubuffer[0]];
+ 	if (mgr) {
+ 		dispdev = mgr->device;
+@@ -3216,7 +3217,8 @@ long disp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+ 
+ #endif
+ 
+-	if (cmd < DISP_FB_REQUEST) {
++	if (cmd < DISP_FB_REQUEST &&
++	    cmd != DISP_GET_VSYNC_TIMESTAMP) {
+ 		if (ubuffer[0] >= num_screens) {
+ 			__wrn
+ 			    ("para err, cmd = 0x%x,screen id = %d\n",
+@@ -3286,6 +3288,23 @@ long disp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+ 			break;
+ 		}
+ 
++	case DISP_GET_VSYNC_TIMESTAMP:
++		{
++			/*
++			 * Android's newer sunxihwc ABI passes a pointer to this
++			 * structure in ubuffer[0].  This BSP predates the command,
++			 * so provide the monotonic timestamp expected by the HAL.
++			 */
++			struct disp_vsync_timestame ts;
++
++			ts.disp = 0;
++			ts.timestamp = ktime_to_ns(ktime_get());
++			if (copy_to_user((void __user *)ubuffer[0], &ts,
++					 sizeof(struct disp_vsync_timestame)))
++				ret = -EFAULT;
++			break;
++		}
++
+ 	case DISP_SHADOW_PROTECT:
+ 		{
+ 			ret = bsp_disp_shadow_protect(ubuffer[0], ubuffer[1]);

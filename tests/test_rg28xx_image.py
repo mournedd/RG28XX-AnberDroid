@@ -299,7 +299,7 @@ class LayoutAndPatchTests(unittest.TestCase):
             self.assertIn("ro.product.vendor.model=RG28XX", first)
             self.assertNotIn("ro.vendor.rg34xx", first)
             self.assertEqual(first.count("# RG28XX board port"), 1)
-            self.assertIn("ro.sf.hwrotation=90", first)
+            self.assertIn("ro.sf.hwrotation=270", first)
 
     def test_vintf_patch_is_idempotent(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -419,7 +419,7 @@ class LayoutAndPatchTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn("contents: write", workflow)
-        self.assertIn("RELEASE_TAG: v1.0.0-alpha.4", workflow)
+        self.assertIn("RELEASE_TAG: v1.0.0-alpha.5", workflow)
         self.assertIn("baseos-rg28xx-1.5.4.img.zip", workflow)
         self.assertNotIn("inputs.use_donor_kernel", workflow)
         self.assertIn('git push --force origin "refs/tags/${RELEASE_TAG}"', workflow)
@@ -541,6 +541,18 @@ class LayoutAndPatchTests(unittest.TestCase):
         self.assertEqual(system_properties["debug.hwui.renderer"], "opengl")
         self.assertEqual(system_properties["ro.lmk.use_minfree_levels"], "true")
         self.assertEqual(system_properties["ro.sys.fw.bg_apps_limit"], "8")
+
+    def test_display_config_uses_native_rg28xx_scanout(self) -> None:
+        config = json.loads(
+            (
+                REPO_ROOT
+                / "devices/rg28xx/vendor/etc/dispconfigs/homlet-default.json"
+            ).read_text(encoding="utf-8")
+        )
+        display = config["Display0"]
+        self.assertEqual(display["OverrideFramebufferSize"], 0)
+        self.assertEqual((display["FramebufferWidth"], display["FramebufferHeight"]), (480, 640))
+        self.assertEqual(port.PROPERTY_SETS["vendor"]["ro.sf.hwrotation"], "270")
 
 
 if __name__ == "__main__":

@@ -103,7 +103,7 @@ that an upstream author developed, tested, supports, or endorses this port.
   including the vendor 4.9.170 line used by the source-built RG28XX kernel.
 - **[Orange Pi](https://github.com/orangepi-xunlong/linux-orangepi)** and the
   Allwinner BSP contributors — public H700 Android kernel source pinned by the
-  alpha.4 build.
+  alpha.5 build.
 - **YuzukiHD** — host of the checksum-pinned Linaro GCC 5.3.1 toolchain archive
   used to reproduce the vendor kernel ABI and matching Mali module.
 - **[Magisk](https://github.com/topjohnwu/Magisk)**, **topjohnwu**, and Magisk
