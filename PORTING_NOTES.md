@@ -111,7 +111,7 @@ Mali-G31 module is built in the same tree so MODVERSIONS CRCs match.
 
 Alpha.4 also aligns the public defconfig with Android-compatible settings found
 in the known kernel: 100 Hz timing, Android cgroups/file handles, input polling,
-framebuffer helpers, forced module loading, and disabled initcall debug. The
+forced module loading, and disabled initcall debug. The
 public tree still lacks the stock config's `AXP2202_POWER` implementation and
 newer sunxi-v2 audio stack; charging status and audio therefore remain explicit
 hardware-test gaps rather than claimed-working features.

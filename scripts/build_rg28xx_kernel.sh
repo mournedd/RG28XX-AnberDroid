@@ -55,12 +55,10 @@ make -C "$KERNEL_SOURCE" sun50iw9p1smp_h700_android_defconfig
     --disable ANDROID_PARANOID_NETWORK \
     --enable INPUT_POLLDEV \
     --enable INPUT_JOYDEV \
-    --enable KEYBOARD_GPIO_POLLED \
-    --enable FB_CFB_FILLRECT \
-    --enable FB_CFB_COPYAREA \
-    --enable FB_CFB_IMAGEBLIT
+    --enable KEYBOARD_GPIO_POLLED
 make -C "$KERNEL_SOURCE" olddefconfig
 
+MISSING_CONFIG=0
 for required in \
     CONFIG_ANDROID_BINDER_IPC=y \
     CONFIG_ASHMEM=y \
@@ -76,16 +74,14 @@ for required in \
     CONFIG_INPUT_POLLDEV=y \
     CONFIG_INPUT_JOYDEV=y \
     CONFIG_KEYBOARD_GPIO_POLLED=y \
-    CONFIG_FB_CFB_FILLRECT=y \
-    CONFIG_FB_CFB_COPYAREA=y \
-    CONFIG_FB_CFB_IMAGEBLIT=y \
     'CONFIG_SUNXI_GPU_TYPE="mali-g31"'
 do
     grep -Fqx "$required" "$KERNEL_SOURCE/.config" || {
         echo "ERROR: H700 Android defconfig is missing $required" >&2
-        exit 1
+        MISSING_CONFIG=1
     }
 done
+[ "$MISSING_CONFIG" -eq 0 ] || exit 1
 
 make -C "$KERNEL_SOURCE" -j"$(nproc)" Image modules_prepare
 

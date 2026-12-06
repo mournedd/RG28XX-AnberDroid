@@ -26,8 +26,8 @@ Alpha.4 does not install a donor kernel or donor DTB. The workflow:
 - publishes the exact kernel config and source-build provenance.
 
 It also aligns available source options with the known Android kernel: 100 Hz,
-Android cgroups/file handles, input polling, framebuffer helpers, and disabled
-initcall debugging. The missing AXP2202 power and newer sunxi-v2 audio drivers
+Android cgroups/file handles, input polling, and disabled initcall debugging.
+The missing AXP2202 power and newer sunxi-v2 audio drivers
 remain declared test gaps in `PORTING_NOTES.md`.
 
 The RG28XX BaseOS image is still used for boot0, U-Boot firmware and validated
