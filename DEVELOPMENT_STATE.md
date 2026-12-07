@@ -37,6 +37,14 @@ _Last updated: 2026-12-07 — alpha.6 source audit and host validation complete_
 - `verify_rg28xx_image.py`: read-only `debugfs` checks of finished image files, ownership/modes/contexts, vendor geometry/properties, exact Mali bytes and both DTB consumers. It also validates the exact raw size/GPT. Runs before compression.
 - Version: `port-v6`, `v1.0.0-alpha.6`, vendor revision 6. Release metadata now says experimental Magisk patch, not working root.
 
+## Build history and correction record
+
+- [Run 47806175845](https://github.com/mournedd/RG28XX-AnberDroid/actions/runs/47806175845) failed before image assembly because `0004` was generated against the pre-stock-timing DTS. The patch order is now correct.
+- Commit `06d5b1e` briefly removed `0004` during regeneration; commit `4cdd243158fde0c4405fbeae6022e0e687351404` restored the intended non-empty patch. Do not use the empty-patch commit for testing.
+- [Run 47806778963](https://github.com/mournedd/RG28XX-AnberDroid/actions/runs/47806778963) used the empty-patch commit and must not be used for hardware validation even if it completes.
+- Duplicate run `47806829302` was canceled. Retained corrected build: [run 47806875365](https://github.com/mournedd/RG28XX-AnberDroid/actions/runs/47806875365), commit `4cdd243`.
+- The final DTS was regenerated after stock timing and independently verified at `1747df3b731769423169f2eadb11ede7c9d2882386a7fd5639e55bf25f13a122`.
+
 ## Local validation completed
 
 - 33 Python unit tests pass, including positive/negative storage geometry, vsync semantics, audio bindings, CMA failure, Magisk preinit and artifact-verification checks.
