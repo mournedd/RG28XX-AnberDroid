@@ -127,26 +127,33 @@ class KernelPayloadVerificationTests(unittest.TestCase):
         struct.pack_into("<I", header, 1648, 0)
         return bytes(header) + kernel + bytes(-len(kernel) % page_size)
 
-    def test_kernel_payload_comparison_rejects_different_payload(self) -> None:
+    def test_kernel_payload_comparison_uses_embedded_gzip_bytes(self) -> None:
         kernel = b"source-built ARM64 Image"
         with tempfile.TemporaryDirectory() as directory:
             kernel_image = Path(directory) / "kernel.img.gz"
             kernel_image.write_bytes(gzip.compress(kernel, mtime=0))
-            source_kernel = gzip.decompress(kernel_image.read_bytes())
-            embedded_kernel = port.BootImage(self.make_boot(kernel)).kernel
+            source_kernel = kernel_image.read_bytes()
+            self.assertNotEqual(source_kernel, kernel)
+            embedded_kernel = port.BootImage(self.make_boot(source_kernel)).kernel
             self.assertEqual(embedded_kernel, source_kernel)
+            self.assertEqual(gzip.decompress(embedded_kernel), kernel)
             self.assertEqual(
                 hashlib.sha256(embedded_kernel).hexdigest(),
-                hashlib.sha256(kernel).hexdigest(),
+                hashlib.sha256(source_kernel).hexdigest(),
             )
-            different_kernel = port.BootImage(self.make_boot(kernel + b"changed")).kernel
+            different_kernel = port.BootImage(self.make_boot(kernel)).kernel
             self.assertNotEqual(different_kernel, source_kernel)
+            self.assertNotEqual(
+                port.BootImage(self.make_boot(gzip.compress(kernel + b"changed", mtime=0))).kernel,
+                source_kernel,
+            )
 
     def test_embedded_kernel_comparison_is_required_by_verifier(self) -> None:
         source = (REPO_ROOT / "scripts/verify_rg28xx_image.py").read_text(encoding="utf-8")
         builder = (REPO_ROOT / "scripts/build_rg28xx_port.sh").read_text(encoding="utf-8")
         self.assertIn("boot.kernel != source_kernel", source)
-        self.assertIn("gzip.decompress(kernel_image.read_bytes())", source)
+        self.assertIn("source_kernel = kernel_image.read_bytes()", source)
+        self.assertIn("gzip.decompress(source_kernel)", source)
         self.assertIn('"boot_kernel_matches_source": True', source)
         self.assertIn('--kernel-image "$KERNEL_IMAGE"', builder)
 

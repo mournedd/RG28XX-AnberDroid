@@ -97,8 +97,12 @@ def verify_image(
 ) -> dict[str, object]:
     if image.stat().st_size != EXPECTED_RAW_BYTES:
         raise PortError(f"unexpected raw image size: {image.stat().st_size}")
-    source_kernel = gzip.decompress(kernel_image.read_bytes())
-    if not source_kernel:
+    source_kernel = kernel_image.read_bytes()
+    try:
+        unpacked_kernel = gzip.decompress(source_kernel)
+    except (EOFError, OSError) as error:
+        raise PortError("source-built kernel is not valid gzip data") from error
+    if not unpacked_kernel:
         raise PortError("empty source-built kernel")
     source_dtb = kernel_dtb.read_bytes()
     source_mali = mali_module.read_bytes()
