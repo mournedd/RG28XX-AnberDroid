@@ -59,7 +59,7 @@ def parse_debugfs_stat(
         output,
     )
     if not context:
-        raise PortError("debugfs stat output is missing a valid SELinux context")
+        raise PortError(f"missing valid SELinux context on {relative}: {output!r}")
     if context.group(1) != expected_context:
         raise PortError(f"unexpected SELinux context: {context.group(1)}")
     uid = int(ownership.group(1))

@@ -95,7 +95,7 @@ class DebugfsMetadataTests(unittest.TestCase):
             line for line in ROOT_DEBUGFS_STAT.splitlines()
             if "security.selinux" not in line
         )
-        with self.assertRaisesRegex(PortError, "missing a valid SELinux context"):
+        with self.assertRaisesRegex(PortError, "missing valid SELinux context"):
             self.parse(output)
 
     def test_mounted_stat_parses_actual_command_output(self) -> None:
