@@ -4,7 +4,7 @@ _Last updated: 2026-12-07 — alpha.6 source audit and host validation complete_
 
 ## Status and evidence boundaries
 
-- **Current phase:** alpha.6 implementation audited locally; GitHub Actions build and physical RG28XX validation pending.
+- **Current phase:** alpha.6 commit `2140cd5adc81c368e4a5be9dd82edb31659f3a05` pushed; [Actions run 47806175845](https://github.com/mournedd/RG28XX-AnberDroid/actions/runs/47806175845) queued. Physical RG28XX validation pending.
 - **Repository:** `mournedd/RG28XX-AnberDroid`, branch `main`.
 - **Supplied base:** `d57616f7a6fa1bee6ab84647251bc662352d5e15` (alpha.4 physical test).
 - **Reconstructed source:** `a89fd412741c27309324f69dcec02c952ebdd0e4` (alpha.5); supplied source files match the checkout, excluding transient `__pycache__` files.
