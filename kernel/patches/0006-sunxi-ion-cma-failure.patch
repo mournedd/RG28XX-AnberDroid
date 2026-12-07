@@ -1,0 +1,49 @@
+--- a/drivers/staging/android/ion/ion_cma_heap.c
++++ b/drivers/staging/android/ion/ion_cma_heap.c
+@@ -24,7 +24,6 @@
+ #include "ion.h"
+ #include "ion_priv.h"
+ 
+-#define ION_CMA_ALLOCATE_FAILED -1
+ 
+ struct ion_cma_heap {
+ 	struct ion_heap heap;
+@@ -51,7 +50,7 @@
+ 
+ 	info = kzalloc(sizeof(struct ion_cma_buffer_info), GFP_KERNEL);
+ 	if (!info)
+-		return ION_CMA_ALLOCATE_FAILED;
++		return -ENOMEM;
+ 
+ 	info->cpu_addr = dma_alloc_coherent(dev, len, &(info->handle),
+ 						GFP_HIGHUSER | __GFP_ZERO);
+@@ -79,7 +78,7 @@
+ 	dma_free_coherent(dev, len, info->cpu_addr, info->handle);
+ err:
+ 	kfree(info);
+-	return ION_CMA_ALLOCATE_FAILED;
++	return -ENOMEM;
+ }
+ 
+ static void ion_cma_free(struct ion_buffer *buffer)
+--- a/drivers/staging/android/ion/sunxi/sunxi_ion.c
++++ b/drivers/staging/android/ion/sunxi/sunxi_ion.c
+@@ -171,11 +171,15 @@
+ #endif
+ 
+ 		ipdev->heaps[i] = ion_heap_create(&ipdev->data->heaps[i]);
+-		if (!ipdev->heaps) {
++		if (IS_ERR(ipdev->heaps[i])) {
++			pr_err("failed to create ION heap %s: %ld\n",
++				ipdev->data->heaps[i].name,
++				PTR_ERR(ipdev->heaps[i]));
++			ion_destroy_platform_data(ipdev->data);
++			return PTR_ERR(ipdev->heaps[i]);
++		} else if (!ipdev->heaps[i]) {
+ 			ion_destroy_platform_data(ipdev->data);
+ 			return -ENOMEM;
+-		} else if (ipdev->heaps[i] == ERR_PTR(-EINVAL)) {
+-			return 0;
+ 		}
+ 		ion_device_add_heap(ipdev->idev, ipdev->heaps[i]);
+ 	}

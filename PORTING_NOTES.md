@@ -21,8 +21,10 @@ Alpha.4 mounts and expands userdata, loads the source-built Mali module, and
 reaches SystemServer. Its display is severely line-corrupted and remains
 rotated. Logs isolate an inherited 720×480 HWC override on the 480×640 panel,
 non-stock source-DTS timing, and a missing Allwinner vsync-timestamp ioctl.
-Alpha.5 repairs those three paths and changes Android rotation to 270°. This is
-testable, not a usable-display claim.
+Alpha.6 additionally replaces the request-time vsync timestamp with an actual
+IRQ-derived timestamp, adds legacy audio bindings, repairs CMA allocation failure
+handling, and corrects Magisk preinit block discovery. This is testable, not a
+usable-display or working-root claim.
 
 ## Hardware delta
 
@@ -79,7 +81,8 @@ Source-built kernel inputs:
   `0f40677ff8a4440af8e105b2be433b1aec0e04258cbc0c53c4f05f7c458698dd`;
   alpha.5 applies the known-stock RG28XX LCD timing patch and verifies patched
   source SHA-256
-  `333c4442b2eba05223ba3091a36136bc5440a2a3e865ccd5bdf4e0096a56cd86`
+  `1747df3b731769423169f2eadb11ede7c9d2882386a7fd5639e55bf25f13a122`.
+The source-built DTB is also checked for the legacy audio bindings.
 
 Boot0, U-Boot and battery-artwork firmware source:
 
@@ -117,9 +120,10 @@ Mali-G31 module is built in the same tree so MODVERSIONS CRCs match.
 Alpha.5 also aligns the public defconfig with Android-compatible settings found
 in the known kernel: 100 Hz timing, Android cgroups/file handles, input polling,
 forced module loading, and disabled initcall debug. The
-public tree still lacks the stock config's `AXP2202_POWER` implementation and
-newer sunxi-v2 audio stack; charging status and audio therefore remain explicit
-hardware-test gaps rather than claimed-working features.
+public tree still lacks the stock config's `AXP2202_POWER` implementation. The
+legacy audio driver is bound to the board's newer node names; audio output and
+charging status therefore remain explicit hardware-test gaps rather than
+claimed-working features.
 
 The `fog_fj035fhd05_v1` text is not a commercial panel-part identification. It
 is the driver string present in the known-working RG28XX stock DTB, while the
@@ -194,8 +198,8 @@ Use a spare card and record cold-boot and warm-reboot results.
 
 - Alpha.1 froze after reaching a rotated display; do not treat it as usable.
 - Alpha.4 reaches Android but has severe display corruption and wrong rotation;
-  alpha.5's native HWC geometry, stock panel timing, vsync ABI, and 270°
-  rotation need physical confirmation.
+  alpha.6's native geometry, panel timing, genuine vsync ABI, CMA allocation,
+  legacy audio bindings and 270° rotation need physical confirmation.
 - Alpha.4 repeatedly crashes the KeyMint service on missing
   `AParcel_markSensitive`, and its primary audio HAL returns `EINVAL`.
 - Audio, charging/cutoff, thermal policy, USB resume, TF2, HDMI, and long-run

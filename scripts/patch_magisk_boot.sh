@@ -83,10 +83,11 @@ chmod 0755 "$WORK/patch/boot_patch.sh" "$WORK/patch/magiskboot" "$WORK/patch/bus
 (
     cd "$WORK/patch"
     # PREINITDEVICE avoids attempting to execute the ARM64 magisk binary on
-    # the x86_64 build host. RG28XX /data lives on the userdata partition.
+    # the x86_64 build host. Magisk finds a raw kernel DEVNAME, not the GPT
+    # "userdata" label, so select the actual userdata block partition.
     BOOTMODE=true \
     TMPDIR="$WORK/patch/tmp" \
-    PREINITDEVICE=userdata \
+    PREINITDEVICE=mmcblk0p8 \
     KEEPVERITY=true \
     KEEPFORCEENCRYPT=true \
     PATCHVBMETAFLAG=false \
@@ -106,6 +107,9 @@ mkdir -p "$WORK/verify"
     "$WORK/patch/magiskboot" unpack "$WORK/patch/new-boot.img" >/dev/null
     "$WORK/patch/magiskboot" cpio ramdisk.cpio 'exists .backup/.magisk'
     "$WORK/patch/magiskboot" cpio ramdisk.cpio 'exists overlay.d/sbin/magisk.xz'
+    "$WORK/patch/magiskboot" cpio ramdisk.cpio 'extract .backup/.magisk config'
+    grep -Fxq 'PREINITDEVICE=mmcblk0p8' config
+    grep -Fxq 'LEGACYSAR=false' config
 )
 mv "$WORK/patch/new-boot.img" "$OUTPUT"
 echo "Created Magisk-patched boot image: $OUTPUT"

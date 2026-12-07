@@ -1,0 +1,30 @@
+--- a/sound/soc/sunxi/sun50iw9-codec.c
++++ b/sound/soc/sunxi/sun50iw9-codec.c
+@@ -1687,6 +1687,7 @@
+ 
+ static const struct of_device_id sunxi_internal_codec_of_match[] = {
+ 	{ .compatible = "allwinner,sunxi-internal-codec", },
++	{ .compatible = "allwinner,sunxi-snd-codec", },
+ 	{},
+ };
+ 
+--- a/sound/soc/sunxi/sun50iw9-sndcodec.c
++++ b/sound/soc/sunxi/sun50iw9-sndcodec.c
+@@ -211,6 +211,7 @@
+ 
+ static const struct of_device_id sunxi_card_of_match[] = {
+ 	{ .compatible = "allwinner,sunxi-codec-machine", },
++	{ .compatible = "allwinner,sunxi-snd-mach", },
+ 	{},
+ };
+ 
+--- a/sound/soc/sunxi/sunxi-cpudai.c
++++ b/sound/soc/sunxi/sunxi-cpudai.c
+@@ -98,6 +98,7 @@
+ };
+ static const struct of_device_id sunxi_cpudai_of_match[] = {
+ 	{ .compatible = "allwinner,sunxi-internal-cpudai", },
++	{ .compatible = "allwinner,sunxi-snd-plat-aaudio", },
+ 	{},
+ };
+ 

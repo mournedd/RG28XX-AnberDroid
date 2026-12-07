@@ -10,7 +10,8 @@ BASE_IMAGE may be a raw .img or gzip-compressed .img.gz using the Andr36oid
 eight-partition layout. RG28XX_FIRMWARE should be an RG28XX stock raw image;
 only boot0, U-Boot and battery artwork are retained from it. The kernel, both
 DTB copies, and the matching Mali module must be supplied by the source build.
-The output is pre-rooted with the supplied official Magisk APK. It preserves
+The output includes an experimental Magisk patch with the supplied official APK.
+Working root requires a successful device-side Magisk boot and `su` test. It preserves
 the complete V43 GPT and 8 GiB userdata partition required by native startup.
 EOF
 }
@@ -142,7 +143,7 @@ do
 done
 mkdir -p "$(dirname "$OUTPUT")"
 
-for tool in python3 gzip losetup mount umount e2fsck resize2fs sha256sum cp find unzip; do
+for tool in python3 gzip losetup mount umount e2fsck resize2fs sha256sum cp find unzip debugfs; do
     command -v "$tool" >/dev/null || {
         echo "ERROR: required tool is missing: $tool" >&2
         exit 2
@@ -156,6 +157,7 @@ MNT_SYSTEM="$WORK/system"
 MNT_VENDOR="$WORK/vendor"
 MNT_PRODUCT="$WORK/product"
 PARTIAL_OUTPUT="${OUTPUT}.partial.$$"
+RAW_VERIFY="$WORK/verification"
 LOOP_SYSTEM=
 LOOP_VENDOR=
 LOOP_PRODUCT=
@@ -404,6 +406,13 @@ check_ext4 "$LOOP_USERDATA"
 losetup -d "$LOOP_USERDATA"; LOOP_USERDATA=
 python3 "$SCRIPT_DIR/rg28xx_image.py" record-full-layout "$RAW" \
     --manifest "$BOARD_MANIFEST" >/dev/null
+python3 "$SCRIPT_DIR/verify_rg28xx_image.py" \
+    --image "$RAW" \
+    --kernel-dtb "$KERNEL_DTB" \
+    --mali-module "$MALI_MODULE" \
+    --repo-root "$REPO_ROOT" \
+    --work-dir "$RAW_VERIFY" \
+    --output "$WORK/verification.json" >/dev/null
 
 echo "[9/10] Compressing the flashable image"
 gzip -n -9 -c "$RAW" > "$PARTIAL_OUTPUT"

@@ -1,6 +1,6 @@
 --- a/include/video/sunxi_display2.h
 +++ b/include/video/sunxi_display2.h
-@@ -851,6 +851,7 @@ enum tag_DISP_CMD {
+@@ -853,6 +853,7 @@
  	DISP_DEVICE_GET_CONFIG = 0x15,
  	DISP_SET_KSC_PARA = 0x16,
  	DISP_RTWB_COMMIT = 0x17,
@@ -8,7 +8,7 @@
  
  	/* ----layer---- */
  	DISP_LAYER_ENABLE = 0x40,
-@@ -966,6 +967,11 @@ struct disp_ksc_info {
+@@ -969,6 +970,11 @@
  	unsigned int direction;
  };
  
@@ -20,9 +20,101 @@
  #define FBIOGET_LAYER_HDL_0 0x4700
  #define FBIOGET_LAYER_HDL_1 0x4701
  
+--- a/drivers/video/fbdev/sunxi/disp2/disp/dev_disp.h
++++ b/drivers/video/fbdev/sunxi/disp2/disp/dev_disp.h
+@@ -269,6 +269,7 @@
+ s32 fb_draw_gray_pictures(char *base, u32 width, u32 height,
+ 			  struct fb_var_screeninfo *var);
+ s32 drv_disp_vsync_event(u32 sel);
++int bsp_disp_get_vsync_timestamp(int disp, int64_t *timestamp);
+ void DRV_disp_int_process(u32 sel);
+ s32 Display_set_fb_timming(u32 sel);
+ unsigned int disp_boot_para_parse(const char *name);
+--- a/drivers/video/fbdev/sunxi/disp2/disp/dev_fb.c
++++ b/drivers/video/fbdev/sunxi/disp2/disp/dev_fb.c
+@@ -38,6 +38,9 @@
+ 	ktime_t vsync_timestamp[DISP_SCREEN_NUM][VSYNC_NUM];
+ 	u32 vsync_timestamp_head[DISP_SCREEN_NUM];
+ 	u32 vsync_timestamp_tail[DISP_SCREEN_NUM];
++	ktime_t vsync_latest_timestamp[DISP_SCREEN_NUM];
++	int vsync_latest_cur_line[DISP_SCREEN_NUM];
++	bool vsync_latest_valid[DISP_SCREEN_NUM];
+ 	int mem_cache_flag[SUNXI_FB_MAX];
+ 
+ 	int blank[3];
+@@ -897,6 +900,9 @@
+ 	if (!full) {
+ 		g_fbi.vsync_timestamp[sel][tail] = now;
+ 		g_fbi.vsync_cur_line[sel][tail] = cur_line;
++		g_fbi.vsync_latest_timestamp[sel] = now;
++		g_fbi.vsync_latest_cur_line[sel] = cur_line;
++		g_fbi.vsync_latest_valid[sel] = true;
+ 		g_fbi.vsync_timestamp_tail[sel] = next;
+ 	}
+ 	spin_unlock_irqrestore(&g_fbi.slock[sel], flags);
+@@ -906,6 +912,59 @@
+ 
+ 	if (full)
+ 		return -1;
++	return 0;
++}
++
++int bsp_disp_get_vsync_timestamp(int disp, int64_t *timestamp)
++{
++	unsigned long flags;
++	ktime_t time;
++	s64 ts;
++	int cur_line = -1, start_delay = -1;
++	struct disp_device *dispdev = NULL;
++	struct disp_manager *mgr;
++	u32 total_lines = 0;
++	u64 period = 0;
++	u64 tmp;
++
++	if (!timestamp || disp < 0 || disp >= DISP_SCREEN_NUM)
++		return -EINVAL;
++
++	mgr = g_disp_drv.mgr[disp];
++	if (mgr)
++		dispdev = mgr->device;
++	if (dispdev) {
++		start_delay = dispdev->timings.start_delay;
++		total_lines = dispdev->timings.ver_total_time;
++		period = dispdev->timings.frame_period;
++	}
++
++	/* Return a snapshot of the latest real display IRQ. The legacy queue
++	 * remains owned by the original framebuffer uevent consumer.
++	 */
++	spin_lock_irqsave(&g_fbi.slock[disp], flags);
++	if (!g_fbi.vsync_latest_valid[disp]) {
++		spin_unlock_irqrestore(&g_fbi.slock[disp], flags);
++		return -ENODATA;
++	}
++	time = g_fbi.vsync_latest_timestamp[disp];
++	cur_line = g_fbi.vsync_latest_cur_line[disp];
++	spin_unlock_irqrestore(&g_fbi.slock[disp], flags);
++
++	ts = ktime_to_ns(time);
++	if ((cur_line >= 0) && (period > 0) && (start_delay >= 0) &&
++	    (total_lines > 0) && (cur_line != start_delay)) {
++		if (cur_line < start_delay) {
++			tmp = (start_delay - cur_line) * period;
++			do_div(tmp, total_lines);
++			ts += tmp;
++		} else {
++			tmp = (cur_line - start_delay) * period;
++			do_div(tmp, total_lines);
++			ts -= tmp;
++		}
++	}
++	*timestamp = ts;
+ 	return 0;
+ }
+ 
 --- a/drivers/video/fbdev/sunxi/disp2/disp/dev_disp.c
 +++ b/drivers/video/fbdev/sunxi/disp2/disp/dev_disp.c
-@@ -3200,7 +3200,8 @@ long disp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+@@ -3200,7 +3200,8 @@
  	ubuffer[2] = (*(unsigned long *)(karg + 2));
  	ubuffer[3] = (*(unsigned long *)(karg + 3));
  
@@ -32,7 +124,7 @@
  		mgr = g_disp_drv.mgr[ubuffer[0]];
  	if (mgr) {
  		dispdev = mgr->device;
-@@ -3216,7 +3217,8 @@ long disp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+@@ -3216,7 +3217,8 @@
  
  #endif
  
@@ -42,27 +134,30 @@
  		if (ubuffer[0] >= num_screens) {
  			__wrn
  			    ("para err, cmd = 0x%x,screen id = %d\n",
-@@ -3286,6 +3288,23 @@ long disp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
- 			break;
- 		}
- 
-+	case DISP_GET_VSYNC_TIMESTAMP:
-+		{
-+			/*
-+			 * Android's newer sunxihwc ABI passes a pointer to this
-+			 * structure in ubuffer[0].  This BSP predates the command,
-+			 * so provide the monotonic timestamp expected by the HAL.
-+			 */
-+			struct disp_vsync_timestame ts;
-+
-+			ts.disp = 0;
-+			ts.timestamp = ktime_to_ns(ktime_get());
-+			if (copy_to_user((void __user *)ubuffer[0], &ts,
-+					 sizeof(struct disp_vsync_timestame)))
-+				ret = -EFAULT;
+@@ -3284,6 +3286,26 @@
+ 		{
+ 			ret =
+ 			    bsp_disp_vsync_event_enable(ubuffer[0], ubuffer[1]);
 +			break;
 +		}
 +
- 	case DISP_SHADOW_PROTECT:
- 		{
- 			ret = bsp_disp_shadow_protect(ubuffer[0], ubuffer[1]);
++	case DISP_GET_VSYNC_TIMESTAMP:
++		{
++			/* Newer HWC passes a pointer to the aligned 16-byte result,
++			 * not a display index. Do not change the display-layer ABI.
++			 */
++			struct disp_vsync_timestame ts;
++
++			for (ts.disp = 0; ts.disp < DISP_SCREEN_NUM; ts.disp++) {
++				ret = bsp_disp_get_vsync_timestamp(ts.disp,
++								   &ts.timestamp);
++				if (ret == 0) {
++					if (copy_to_user((void __user *)ubuffer[0],
++							 &ts, sizeof(ts)))
++						ret = -EFAULT;
++					break;
++				}
++			}
+ 			break;
+ 		}
+ 

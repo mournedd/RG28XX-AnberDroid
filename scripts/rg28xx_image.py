@@ -1067,7 +1067,7 @@ PROPERTY_SETS = {
         "ro.product.vendor.model": "RG28XX",
         "ro.product.vendor.name": "rg28xx",
         "ro.product.board": "rg28xx",
-        "ro.vendor.rg28xx.port_revision": "5",
+        "ro.vendor.rg28xx.port_revision": "6",
         "ro.sf.hwrotation": "270",
         "persist.logd.size": "262144",
         "ro.logd.size.stats": "65536",
@@ -1119,7 +1119,7 @@ PROPERTY_SETS = {
         "ro.product.manufacturer": "Anbernic",
         "ro.product.model": "RG28XX",
         "ro.product.name": "rg28xx",
-        "ro.andr36oid.version": "rg28xx-port-v5",
+        "ro.andr36oid.version": "rg28xx-port-v6",
     },
 }
 
@@ -1199,6 +1199,10 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
         repo_root / "kernel/patches/0001-rg28xx-panel.patch",
         repo_root / "kernel/patches/0002-rg28xx-stock-panel-timing.patch",
         repo_root / "kernel/patches/0003-allwinner-vsync-timestamp-compat.patch",
+        repo_root / "kernel/patches/0004-rg28xx-legacy-audio-bindings.patch",
+        repo_root / "kernel/patches/0005-rg28xx-legacy-audio-drivers.patch",
+        repo_root / "kernel/patches/0006-sunxi-ion-cma-failure.patch",
+        repo_root / "scripts/verify_rg28xx_image.py",
         repo_root / "devices/rg28xx/vendor/etc/dispconfigs/homlet-default.json",
     ]
     missing = [str(path.relative_to(repo_root)) for path in required if not path.is_file()]
@@ -1449,12 +1453,13 @@ def command_finalize_manifest(args) -> dict[str, object]:
     if magisk_boot is not None and magisk_apk is not None and magisk_version:
         data.update(
             {
-                "root": "Magisk",
+                "root": "experimental-magisk-patch-unverified",
                 "magisk_version": magisk_version,
                 "magisk_apk_sha256": sha256_file(magisk_apk),
                 "magisk_boot_image": magisk_boot.name,
                 "magisk_boot_bytes": magisk_boot.stat().st_size,
                 "magisk_boot_sha256": sha256_file(magisk_boot),
+                "su_verified": False,
             }
         )
     args.manifest.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")

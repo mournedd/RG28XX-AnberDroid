@@ -3,9 +3,11 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -419,7 +421,7 @@ class LayoutAndPatchTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn("contents: write", workflow)
-        self.assertIn("RELEASE_TAG: v1.0.0-alpha.5", workflow)
+        self.assertIn("RELEASE_TAG: v1.0.0-alpha.6", workflow)
         self.assertIn("baseos-rg28xx-1.5.4.img.zip", workflow)
         self.assertNotIn("inputs.use_donor_kernel", workflow)
         self.assertIn('git push --force origin "refs/tags/${RELEASE_TAG}"', workflow)
@@ -553,6 +555,101 @@ class LayoutAndPatchTests(unittest.TestCase):
         self.assertEqual(display["OverrideFramebufferSize"], 0)
         self.assertEqual((display["FramebufferWidth"], display["FramebufferHeight"]), (480, 640))
         self.assertEqual(port.PROPERTY_SETS["vendor"]["ro.sf.hwrotation"], "270")
+
+
+class HardwareFixTests(unittest.TestCase):
+    def test_vsync_uses_irq_derived_timestamp_without_consuming_queue(self) -> None:
+        patch = (REPO_ROOT / "kernel/patches/0003-allwinner-vsync-timestamp-compat.patch").read_text()
+        self.assertIn("ktime_t vsync_latest_timestamp", patch)
+        self.assertIn("return -ENODATA;", patch)
+        self.assertIn("tmp = (start_delay - cur_line) * period", patch)
+        self.assertNotIn("ktime_to_ns(ktime_get())", patch)
+        self.assertNotIn("ret = bsp_disp_vsync_event_enable(0, true)", patch)
+
+    def test_audio_bindings_and_cma_error_paths_are_present(self) -> None:
+        dts_patch = (REPO_ROOT / "kernel/patches/0004-rg28xx-legacy-audio-bindings.patch").read_text()
+        for marker in ("gpio-spk", "sunxi,cpudai-controller", "sunxi,audio-codec", "sndcodec"):
+            self.assertIn(marker, dts_patch)
+        audio_patch = (REPO_ROOT / "kernel/patches/0005-rg28xx-legacy-audio-drivers.patch").read_text()
+        for marker in ("sunxi-snd-codec", "sunxi-snd-mach", "sunxi-snd-plat-aaudio"):
+            self.assertIn(marker, audio_patch)
+        ion_patch = (REPO_ROOT / "kernel/patches/0006-sunxi-ion-cma-failure.patch").read_text()
+        self.assertIn("IS_ERR(ipdev->heaps[i])", ion_patch)
+        self.assertIn("return -ENOMEM;", ion_patch)
+        self.assertNotIn("+return ION_CMA_ALLOCATE_FAILED;", ion_patch)
+
+    def test_magisk_uses_kernel_devname_and_preserves_native_handoff(self) -> None:
+        script = (REPO_ROOT / "scripts/patch_magisk_boot.sh").read_text()
+        self.assertIn("PREINITDEVICE=mmcblk0p8", script)
+        self.assertNotIn("PREINITDEVICE=userdata", script)
+        self.assertIn("LEGACYSAR=false", script)
+        self.assertIn("grep -Fxq 'PREINITDEVICE=mmcblk0p8' config", script)
+
+    def test_storage_idempotence_uses_superblock_not_stale_probe(self) -> None:
+        script = (REPO_ROOT / "devices/rg28xx/vendor/bin/rg28xx-grow-storage.sh").read_text()
+        self.assertIn("storage_matches_partition", script)
+        self.assertIn("rg28xx_filesystem_blocks * rg28xx_filesystem_block_size", script)
+        self.assertIn("rg28xx_partition_sectors * 512", script)
+        self.assertNotIn('"$tool" --probe >> "$report"', script)
+        self.assertNotRegex(script, r"if storage_matches_partition; then[\s\S]*?\$tool.*storage_matches_partition")
+
+    def test_final_image_verifier_and_workflow(self) -> None:
+        builder = (REPO_ROOT / "scripts/build_rg28xx_port.sh").read_text()
+        verifier = (REPO_ROOT / "scripts/verify_rg28xx_image.py").read_text()
+        workflow = (REPO_ROOT / ".github/workflows/build-rg28xx-image.yml").read_text()
+        self.assertIn("verify_rg28xx_image.py", builder)
+        self.assertIn("package.rg28xx_dtb() != source_dtb", verifier)
+        self.assertIn("data != source_mali", verifier)
+        self.assertIn("mounted_stat", verifier)
+        self.assertIn("verification.json", workflow)
+        self.assertIn("find \"$RUNNER_TEMP\"", workflow)
+
+    def test_storage_guard_accepts_equal_geometry_only(self) -> None:
+        script = REPO_ROOT / "devices/rg28xx/vendor/bin/rg28xx-grow-storage.sh"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "size").write_text("1024\n")
+            (root / "dumpe2fs").write_text(
+                "#!/bin/sh\nprintf 'Block count:128\\nBlock size:4096\\n'\n"
+            )
+            (root / "dumpe2fs").write_text(
+                "#!/bin/sh\nprintf 'Block count:128\\nBlock size:4096\\n'\n"
+            )
+            (root / "dumpe2fs").chmod(0o755)
+            (root / "grower").write_text("#!/bin/sh\necho GROWER_CALLED >&2\nexit 1\n")
+            (root / "grower").chmod(0o755)
+            sandbox = root / "sandbox"
+            sandbox.mkdir()
+            for name in ("size", "dumpe2fs", "grower"):
+                (sandbox / name).symlink_to(root / name)
+            for executable in ("mount", "umount", "mountpoint", "sync"):
+                destination = sandbox / executable
+                destination.write_text("#!/bin/sh\nexit 0\n")
+                destination.chmod(0o755)
+            helper = script.read_text().split('if storage_matches_partition; then', 1)[0]
+            helper = helper.replace("/sys/class/block/mmcblk0p8/size", str(sandbox / "size"))
+            helper = helper.replace("dumpe2fs -h /dev/block/mmcblk0p8", str(sandbox / "dumpe2fs") + " /dev/block/mmcblk0p8")
+            environment = dict(os.environ, PATH=f"{sandbox}:{os.environ['PATH']}")
+            result = subprocess.run(["/bin/bash", "-n", str(script)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            result = subprocess.run(
+                ["/bin/bash", "-c", helper + "\nstorage_matches_partition"],
+                env=environment,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("GROWER_CALLED", result.stderr)
+
+            (sandbox / "size").write_text("256\n")
+            result = subprocess.run(
+                ["/bin/bash", "-c", helper + "\n! storage_matches_partition"],
+                env=environment,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("GROWER_CALLED", result.stderr)
 
 
 if __name__ == "__main__":

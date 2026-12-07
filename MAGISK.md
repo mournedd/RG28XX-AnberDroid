@@ -9,8 +9,8 @@ No Magisk binary is stored in this source repository.
 
 Release assets:
 
-- `RG28XX-Andr36oid-Android11-port-v5.stock-boot.img` and checksum
-- `RG28XX-Andr36oid-Android11-port-v5.magisk-boot.img` and checksum
+- `RG28XX-Andr36oid-Android11-port-v6.stock-boot.img` and checksum
+- `RG28XX-Andr36oid-Android11-port-v6.magisk-boot.img` and checksum
 
 ## Restore or repatch a copy of the full image
 
@@ -22,12 +22,12 @@ Release assets:
 4. Decompress a copy of the RG28XX image and install the patched boot image:
 
 ```sh
-gzip -dk RG28XX-Andr36oid-Android11-port-v5.img.gz
+gzip -dk RG28XX-Andr36oid-Android11-port-v6.img.gz
 python3 scripts/rg28xx_image.py replace-boot \
-  RG28XX-Andr36oid-Android11-port-v5.img \
+  RG28XX-Andr36oid-Android11-port-v6.img \
   magisk_patched.img
-gzip -n -9 -c RG28XX-Andr36oid-Android11-port-v5.img \
-  > RG28XX-Andr36oid-Android11-port-v5-repatched.img.gz
+gzip -n -9 -c RG28XX-Andr36oid-Android11-port-v6.img \
+  > RG28XX-Andr36oid-Android11-port-v6-repatched.img.gz
 ```
 
 The `replace-boot` command validates the complete RG28XX GPT layout, Android

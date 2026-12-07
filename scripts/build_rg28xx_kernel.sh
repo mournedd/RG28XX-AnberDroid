@@ -16,7 +16,7 @@ DTS_SOURCE="$(realpath "$3")"
 OUTPUT_DIR="$(realpath -m "$4")"
 EXPECTED_COMMIT=0cd0547ea405b84b5b60fbc92978ac1bc2b68055
 EXPECTED_DTS_SOURCE_SHA256=0f40677ff8a4440af8e105b2be433b1aec0e04258cbc0c53c4f05f7c458698dd
-EXPECTED_DTS_SHA256=333c4442b2eba05223ba3091a36136bc5440a2a3e865ccd5bdf4e0096a56cd86
+EXPECTED_DTS_SHA256=1747df3b731769423169f2eadb11ede7c9d2882386a7fd5639e55bf25f13a122
 
 [ -d "$KERNEL_SOURCE/.git" ] || { echo "ERROR: kernel source is not a Git checkout" >&2; exit 2; }
 [ -x "${TOOLCHAIN_PREFIX}gcc" ] || { echo "ERROR: cross compiler not found: ${TOOLCHAIN_PREFIX}gcc" >&2; exit 2; }
@@ -36,7 +36,10 @@ install -m 0644 "$REPO_ROOT/kernel/panel/rg28xx_panel.c" "$PANEL_DIR/rg28xx_pane
 install -m 0644 "$REPO_ROOT/kernel/panel/rg28xx_panel.h" "$PANEL_DIR/rg28xx_panel.h"
 patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0001-rg28xx-panel.patch"
 patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0003-allwinner-vsync-timestamp-compat.patch"
+patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0005-rg28xx-legacy-audio-drivers.patch"
+patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0006-sunxi-ion-cma-failure.patch"
 patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0002-rg28xx-stock-panel-timing.patch"
+patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0004-rg28xx-legacy-audio-bindings.patch"
 printf '%s  %s\n' "$EXPECTED_DTS_SHA256" "$DTS_SOURCE" | sha256sum --check --strict
 
 export ARCH=arm64
@@ -111,6 +114,20 @@ for marker in binder.devices 'ashmem: initialized' fog_fj035fhd05_v1; do
 done
 grep -aFq 'Anbernic RG28XX' "$OUTPUT_DIR/rg28xx.dtb"
 grep -aFq 'fog_fj035fhd05_v1' "$OUTPUT_DIR/rg28xx.dtb"
+for marker in gpio-spk sunxi,cpudai-controller sunxi,audio-codec sndcodec; do
+    grep -aFq "$marker" "$OUTPUT_DIR/rg28xx.dtb" || {
+        echo "ERROR: built DTB is missing audio binding marker: $marker" >&2
+        exit 1
+    }
+done
+"$KERNEL_SOURCE/scripts/dtc/dtc" -I dtb -O dts "$OUTPUT_DIR/rg28xx.dtb" > "$OUTPUT_DIR/rg28xx.dts"
+for marker in 'lcd_hbp = <0x42>' 'lcd_ht = <0x25e>' 'lcd_frm = <0x01>' 'pa_ctl_level = <0x01>'; do
+    grep -Fq "$marker" "$OUTPUT_DIR/rg28xx.dts" || {
+        echo "ERROR: compiled DTB is missing required board value: $marker" >&2
+        exit 1
+    }
+done
+rm -f "$OUTPUT_DIR/rg28xx.dts"
 "${TOOLCHAIN_PREFIX}readelf" -h "$OUTPUT_DIR/mali_kbase.ko" | grep -Fq 'AArch64'
 rm -f "$OUTPUT_DIR/rg28xx-kernel.Image"
 

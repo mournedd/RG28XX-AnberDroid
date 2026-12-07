@@ -74,7 +74,7 @@ jobs:
           retention-days: 14
 
   build:
-    name: Build native-layout rooted Android image
+    name: Build native-layout Android image with experimental Magisk patch
     needs: kernel
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -87,9 +87,9 @@ jobs:
       MAGISK_URL: https://github.com/topjohnwu/Magisk/releases/download/v31.1/Magisk-v31.1.apk
       MAGISK_SHA256: 89cefac0a318afa39fb3880c45c87b036c05bc1ebf02a7a715b7f8d7c26ac6e7
       MAGISK_VERSION: v31.1
-      OUTPUT_NAME: RG28XX-Andr36oid-Android11-port-v5
-      RELEASE_TAG: v1.0.0-alpha.5
-      RELEASE_TITLE: RG28XX Andr36oid Android 11 Port v5 (Display ABI Fix Test)
+      OUTPUT_NAME: RG28XX-Andr36oid-Android11-port-v6
+      RELEASE_TAG: v1.0.0-alpha.6
+      RELEASE_TITLE: RG28XX Andr36oid Android 11 Port v6 (Display, GPU, Audio Bring-up Test)
 
     steps:
       - name: Check out port source
@@ -200,6 +200,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          verification_report="$(find "$RUNNER_TEMP" -maxdepth 2 -type f -name verification.json -print -quit)"
+          test -s "$verification_report"
+          cp "$verification_report" "dist/${OUTPUT_NAME}.verification.json"
+          python3 -m json.tool "dist/${OUTPUT_NAME}.verification.json" >/dev/null
           assets=(dist/*)
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             git tag --force "$RELEASE_TAG" "$GITHUB_SHA"

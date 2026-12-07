@@ -1,0 +1,68 @@
+# RG28XX Android 11 development state
+
+_Last updated: 2026-12-07 — alpha.6 source audit and host validation complete_
+
+## Status and evidence boundaries
+
+- **Current phase:** alpha.6 implementation audited locally; GitHub Actions build and physical RG28XX validation pending.
+- **Repository:** `mournedd/RG28XX-AnberDroid`, branch `main`.
+- **Supplied base:** `d57616f7a6fa1bee6ab84647251bc662352d5e15` (alpha.4 physical test).
+- **Reconstructed source:** `a89fd412741c27309324f69dcec02c952ebdd0e4` (alpha.5); supplied source files match the checkout, excluding transient `__pycache__` files.
+- **Bundle integrity:** all 97 entries in `SHA256SUMS` passed on 2026-12-07.
+- **Build restriction:** no kernel or firmware is compiled locally. Kernel, DTB, launcher, Magisk patch and full image are built only by GitHub Actions.
+- **Hardware restriction:** no RG28XX is attached. Nothing below is a claim that physical display, orientation, GPU, audio, controls, charging, suspend, TF2 or root is fixed.
+- **Artifact evidence:** alpha.5's published stock-boot, Magisk boot, compressed image, manifests and checksums were downloaded and inspected. Both alpha.5 DTB copies matched its source DTB; its Magisk config contained the invalid `PREINITDEVICE=userdata` selection and `LEGACYSAR=false`.
+
+## Proven physical/build findings
+
+1. Alpha.4 reaches SystemServer with a native 480x640 framebuffer but has fuzzy/repeated lines and wrong physical orientation. Full launcher completion was not recorded.
+2. Alpha.4 vendor HWC forces 720x480 while kernel/native LCD geometry is 480x640. Allwinner `DeviceConfig` consumes `OverrideFramebufferSize=0` as intended in alpha.6; it must remain disabled.
+3. The stock/KNULLI normalized DTS comparison differs in only three panel fields relevant to the observed scanout issue: `lcd_hbp` 56->66, `lcd_ht` 586->606 and `lcd_frm` 0->1. GPIOs, pinctrl, PWM, polarity, clock phase, geometry and init settings match. Unrelated stock OPP, charger, Wi-Fi, TF0 and framebuffer changes are **not** imported.
+4. The old display driver lacks command `0x18`, so its pointer argument is misread as a display index and logs an error storm. Its `dev_fb.c` already captures real IRQ timestamps and scanline position.
+5. The pinned audio drivers implement `allwinner,sunxi-internal-codec`, `allwinner,sunxi-codec-machine` and `allwinner,sunxi-internal-cpudai`, not the newer `sunxi-snd-*` strings used by the RG28XX DTS. The kernel reports `No soundcards found` before Android's primary audio HAL fails. The fix is a binding translation, not a PMIC/register change.
+6. The generic ION CMA heap has a real per-heap device from `ion_parse_dt()`, but `ion_cma_allocate()` returns `-1`, which `ion_heap_create()` converts to `ERR_PTR(-EINVAL)`. The Sunxi probe then returns success without registering that heap. This explains `-ENODEV`/gralloc failures despite successful Mali/EGL initialization.
+7. Magisk v31.1 searches raw `DEVNAME`, `PARTNAME` or device-mapper names, not the GPT label `userdata`. The boot log proves `mmcblk0p8` is present. `PREINITDEVICE=mmcblk0p8` is therefore required; `PREINITDEVICE=userdata` is not.
+8. The native handoff ramdisk is a small custom first-stage image, not Android two-stage `/init`. It has no `/system/bin/init` or split-policy marker. Magisk chooses `RootFS Init` and later rejects its sepolicy interception. `LEGACYSAR=false` must remain; forcing it would discard the working native handoff.
+9. The supplied storage evidence shows `resize2fs` succeeded and the later ext4 mount is clean at 14,337,792 4K blocks. The inherited grower's subsequent probe reports the old partition size. Do not repeat destructive GPT growth merely because that probe is stale.
+10. Alpha.4 starts an Android 12 KeyMint binary whose VNDK-v31 NDK library requires `AParcel_markSensitive`. Android 11 also starts the older keymaster HAL. Do not add a fake symbol or suppress the crash by editing the VNDK library; remove/disable the incompatible service and preserve the working older path after inspection.
+
+## Implemented alpha.6 changes (not hardware-proven)
+
+- `0003`: implements HWC ioctl `0x18` using the latest actual display-IRQ timestamp and the existing scanline-to-start_delay correction. It returns `-ENODATA` before a valid sample and never substitutes ioctl-call time. Legacy framebuffer event-queue ownership is preserved.
+- `0004`: adds only required DTS legacy audio properties: speaker GPIO PA5, active-high enable, 100 ms delay, ramp flag, CPU/codec phandles and alias.
+- `0005`: accepts the three newer RG28XX audio compatible strings in the existing legacy Orange Pi audio drivers.
+- `0006`: returns real `-ENOMEM` allocation errors and rejects failed Sunxi ION heap creation with `IS_ERR`, so an absent heap cannot be silently accepted.
+- `patch_magisk_boot.sh`: selects `mmcblk0p8`, retains `LEGACYSAR=false`, and checks both values in the generated Magisk config. Root remains unverified; it does **not** fix the separate sepolicy abort.
+- `rg28xx-grow-storage.sh`: independently compares ext4 block count/block size with current partition sectors. It skips growth when equal and marks success only when `resize2fs` succeeded and equality is verified.
+- `verify_rg28xx_image.py`: read-only `debugfs` checks of finished image files, ownership/modes/contexts, vendor geometry/properties, exact Mali bytes and both DTB consumers. It also validates the exact raw size/GPT. Runs before compression.
+- Version: `port-v6`, `v1.0.0-alpha.6`, vendor revision 6. Release metadata now says experimental Magisk patch, not working root.
+
+## Local validation completed
+
+- 33 Python unit tests pass, including positive/negative storage geometry, vsync semantics, audio bindings, CMA failure, Magisk preinit and artifact-verification checks.
+- `python3 scripts/rg28xx_image.py validate-tree`: PASS (25 files).
+- All vendor shell scripts and the three main build scripts pass `bash -n`.
+- Python compilation passes for image tooling and tests.
+- Exact kernel/DTS patch dry-runs pass for `0001`, `0003`, `0005` and `0006`; `0002` and `0004` apply to the pinned DTS.
+- Final DTS source SHA-256: `1747df3b731769423169f2eadb11ede7c9d2882386a7fd5639e55bf25f13a122`.
+- Non-patch-file `git diff --check` passes. Inherited patch context contains a space-tab style warning from upstream; applicability is verified with the actual `patch -p1` command used by the build.
+- No local kernel or firmware build was run.
+
+## Outstanding work and blockers
+
+1. Build alpha.6 in GitHub Actions; inspect logs and generated verification report before publishing.
+2. Physical test must cover native 480x640 scanout, upright 640x480 UI, panel timing, both early/Android stages, TF1 reliability, full `sys.boot_completed`, GPU allocation/composition, audio card/output, controls, and root.
+3. Magisk still needs sepolicy support for this legacy handoff. `su` remains unverified. Do not force the incompatible two-stage boot route.
+4. The incompatible Android 12 KeyMint service and remaining platform/framework stalls must be inspected from the generated vendor image and runtime logs; they are not fixed by this milestone.
+5. Production SELinux enforcing is not ready. Many inherited files are unlabeled and current board scripts use broad shell domains. Do not turn on enforcing prematurely.
+6. CPU/RAM tuning remains guarded and bounded, but its actual thermal/memory behavior is unproven. No OPP table or thermal protection was changed.
+7. TF2, USB, charging/cutoff, suspend/wake, long-run stability and a complete physical checklist remain pending.
+
+## Next physical evidence to collect
+
+- Photo of early logo and Android UI (do not judge orientation from host rendering).
+- `/proc/partitions`, `/proc/cmdline`, `fbset -i`, `/sys/fs/selinux/enforce`, `getprop ro.sf.hwrotation`, `getprop sys.boot_completed`.
+- HWC/display logs showing 480x640 with `override=0`, absence of repeated `cmd=0x18` errors, and real vsync timestamps.
+- `/proc/asound/cards`, primary HAL open result, `dmesg` audio probe output, GPU/gralloc/ION errors and rendering test result.
+- Input event identities including Select and all buttons, repeated TF1 cold/warm boots, Magisk boot log and actual `su id` result.
+- Later storage probe/superblock equality, thermal readings and long-run boot/stability results.
