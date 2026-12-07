@@ -1,0 +1,32 @@
+--- a/rg28xx.dts
++++ b/rg28xx.dts
+@@ -3331,6 +3331,11 @@
+ 			compatible = "allwinner,sunxi-snd-codec";
+ 			reg = <0x00 0x5096000 0x00 0x31c>;
+ 			clocks = <0x07 0x74>;
++			/* Orange Pi 4.9 H700 legacy binding; stock PA5 speaker enable. */
++			gpio-spk = <0x4b 0x08 0x05 0x01>;
++			pa_ctl_level = <0x01>;
++			pa_msleep_time = <0x64>;
++			ramp_func_used = <0x01>;
+ 			status = "okay";
+ 			allen_amp_power = "axp2202-cldo1";
+ 			avcc-external;
+@@ -3366,6 +3371,9 @@
+ 
+ 		codec_mach {
+ 			compatible = "allwinner,sunxi-snd-mach";
++			sunxi,cpudai-controller = <0x75>;
++			sunxi,audio-codec = <0x76>;
++			device_type = "sndcodec";
+ 			soundcard-mach,name = "audiocodec";
+ 			soundcard-mach,playback-only;
+ 			soundcard-mach,pin-switches = "LINEOUT", "SPK";
+@@ -6543,6 +6551,7 @@
+ 		ehci3 = "/soc@03000000/ehci3-controller@0x05311000";
+ 		ohci3 = "/soc@03000000/ohci3-controller@0x05311400";
+ 		codec = "/soc@03000000/codec@0x05096000";
++	sndcodec = "/soc@03000000/codec_mach";
+ 		codec_plat = "/soc@03000000/codec_plat";
+ 		codec_mach = "/soc@03000000/codec_mach";
+ 		hdmi_codec = "/soc@03000000/hdmi_codec";
