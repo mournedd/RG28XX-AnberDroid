@@ -121,12 +121,24 @@ for marker in gpio-spk sunxi,cpudai-controller sunxi,audio-codec sndcodec; do
     }
 done
 "$KERNEL_SOURCE/scripts/dtc/dtc" -I dtb -O dts "$OUTPUT_DIR/rg28xx.dtb" > "$OUTPUT_DIR/rg28xx.dts"
-for marker in 'lcd_hbp = <0x42>' 'lcd_ht = <0x25e>' 'lcd_frm = <0x01>' 'pa_ctl_level = <0x01>'; do
-    grep -Fq "$marker" "$OUTPUT_DIR/rg28xx.dts" || {
-        echo "ERROR: compiled DTB is missing required board value: $marker" >&2
-        exit 1
-    }
-done
+python3 - "$OUTPUT_DIR/rg28xx.dts" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+text = Path(sys.argv[1]).read_text()
+expected = {
+    "lcd_hbp": 0x42,
+    "lcd_ht": 0x25e,
+    "lcd_frm": 1,
+    "pa_ctl_level": 1,
+}
+for key, expected_value in expected.items():
+    match = re.search(rf"\b{key}\s*=\s*<0x([0-9a-fA-F]+)>", text)
+    if not match or int(match.group(1), 16) != expected_value:
+        print(f"ERROR: compiled DTB has incorrect {key}", file=sys.stderr)
+        raise SystemExit(1)
+PY
 rm -f "$OUTPUT_DIR/rg28xx.dts"
 "${TOOLCHAIN_PREFIX}readelf" -h "$OUTPUT_DIR/mali_kbase.ko" | grep -Fq 'AArch64'
 rm -f "$OUTPUT_DIR/rg28xx-kernel.Image"

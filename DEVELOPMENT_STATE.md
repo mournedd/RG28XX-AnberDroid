@@ -44,6 +44,7 @@ _Last updated: 2026-12-07 — alpha.6 source audit and host validation complete_
 - [Run 47806778963](https://github.com/mournedd/RG28XX-AnberDroid/actions/runs/47806778963) used the empty-patch commit and must not be used for hardware validation even if it completes.
 - Duplicate run `47806829302` was canceled. Retained corrected build: [run 47806875365](https://github.com/mournedd/RG28XX-AnberDroid/actions/runs/47806875365), commit `4cdd243`.
 - The final DTS was regenerated after stock timing and independently verified at `1747df3b731769423169f2eadb11ede7c9d2882386a7fd5639e55bf25f13a122`.
+- [Run 47806875365](https://github.com/mournedd/RG28XX-AnberDroid/actions/runs/47806875365) compiled the kernel and Mali module but failed only at the final DTS assertion: `dtc` prints single-digit hex as `<0x1>`, not `<0x01>`. The checker now compares parsed numeric property values instead of literal formatting.
 
 ## Local validation completed
 
