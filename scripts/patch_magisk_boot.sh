@@ -109,7 +109,7 @@ mkdir -p "$WORK/verify"
     "$WORK/patch/magiskboot" cpio ramdisk.cpio 'exists overlay.d/sbin/magisk.xz'
     "$WORK/patch/magiskboot" cpio ramdisk.cpio 'extract .backup/.magisk config'
     grep -Fxq 'PREINITDEVICE=mmcblk0p8' config
-    grep -Fxq 'LEGACYSAR=false' config
+    grep -Fxq 'RECOVERYMODE=false' config
 )
 mv "$WORK/patch/new-boot.img" "$OUTPUT"
 echo "Created Magisk-patched boot image: $OUTPUT"

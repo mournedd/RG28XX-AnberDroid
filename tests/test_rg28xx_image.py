@@ -584,6 +584,7 @@ class HardwareFixTests(unittest.TestCase):
         self.assertNotIn("PREINITDEVICE=userdata", script)
         self.assertIn("LEGACYSAR=false", script)
         self.assertIn("grep -Fxq 'PREINITDEVICE=mmcblk0p8' config", script)
+        self.assertIn("grep -Fxq 'RECOVERYMODE=false' config", script)
 
     def test_storage_idempotence_uses_superblock_not_stale_probe(self) -> None:
         script = (REPO_ROOT / "devices/rg28xx/vendor/bin/rg28xx-grow-storage.sh").read_text()
