@@ -53,7 +53,7 @@ def parse_debugfs_stat(
     if not mode:
         raise PortError("debugfs stat output is missing a regular-file mode")
     if mode.group(1) != expected_mode:
-        raise PortError(f"unexpected file mode: {mode.group(1)}")
+        raise PortError(f"unexpected mode on {relative}: {mode.group(1)} (expected {expected_mode})")
     context = re.search(
         r'(?m)^\s*security\.selinux\s+\(\d+\)\s+=\s+"(u:[a-zA-Z0-9_]+:[a-zA-Z0-9_]+:s0(?::[0-9c.,]+)?)(?:\\000)?"\s*$',
         output,

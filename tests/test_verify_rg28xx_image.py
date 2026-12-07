@@ -88,7 +88,7 @@ class DebugfsMetadataTests(unittest.TestCase):
 
     def test_missing_or_incorrect_mode_is_rejected(self) -> None:
         output = ROOT_DEBUGFS_STAT.replace("Mode:  0644", "Mode:  0664")
-        with self.assertRaisesRegex(PortError, "unexpected file mode"):
+        with self.assertRaisesRegex(PortError, "unexpected mode on .*homlet-default.json"):
             self.parse(output)
         output = ROOT_DEBUGFS_STAT.replace("Type: regular", "Type: directory")
         with self.assertRaisesRegex(PortError, "regular-file mode"):
@@ -213,6 +213,8 @@ class VerificationArtifactTests(unittest.TestCase):
 
     def test_builder_saves_only_a_validated_report_in_dist(self) -> None:
         builder = (REPO_ROOT / "scripts/build_rg28xx_port.sh").read_text(encoding="utf-8")
+        self.assertIn('chown 0:0 "$VENDOR_ROOT/build.prop"', builder)
+        self.assertIn('chmod 0644 "$VENDOR_ROOT/build.prop"', builder)
         self.assertIn(
             'VERIFICATION_OUTPUT="${OUTPUT%.img.gz}.verification.json"', builder
         )

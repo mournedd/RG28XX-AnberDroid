@@ -348,6 +348,8 @@ python3 "$SCRIPT_DIR/rg28xx_image.py" patch-properties system "$SYSTEM_ROOT/buil
 python3 "$SCRIPT_DIR/rg28xx_image.py" patch-properties product "$PRODUCT_ROOT/build.prop" >/dev/null
 python3 "$SCRIPT_DIR/rg28xx_image.py" patch-vintf "$VENDOR_ROOT/etc/vintf/manifest.xml" >/dev/null
 
+chown 0:0 "$VENDOR_ROOT/build.prop"
+chmod 0644 "$VENDOR_ROOT/build.prop"
 find "$VENDOR_ROOT/bin" -maxdepth 1 -type f -name 'rg28xx-*.sh' -exec chown 0:0 {} +
 find "$VENDOR_ROOT/bin" -maxdepth 1 -type f -name 'rg28xx-*.sh' -exec chmod 0755 {} +
 find "$VENDOR_ROOT/etc" -type f \
