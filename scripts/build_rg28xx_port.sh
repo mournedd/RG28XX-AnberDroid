@@ -87,6 +87,8 @@ BOOT_OUTPUT="${OUTPUT%.img.gz}.stock-boot.img"
 BOOT_CHECKSUM_OUTPUT="${BOOT_OUTPUT}.sha256"
 MAGISK_BOOT_OUTPUT="${OUTPUT%.img.gz}.magisk-boot.img"
 MAGISK_BOOT_CHECKSUM_OUTPUT="${MAGISK_BOOT_OUTPUT}.sha256"
+VERIFICATION_OUTPUT="${OUTPUT%.img.gz}.verification.json"
+VERIFICATION_PARTIAL="${VERIFICATION_OUTPUT}.partial.$$"
 BOOTLOGO="$REPO_ROOT/assets/boot/rg28xx-anberdroid-bootlogo.bmp"
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -134,7 +136,8 @@ case "$OUTPUT" in
     *) echo "ERROR: output must end in .img.gz" >&2; exit 2 ;;
 esac
 for artifact in "$OUTPUT" "$CHECKSUM_OUTPUT" "$MANIFEST_OUTPUT" "$BOOT_OUTPUT" \
-    "$BOOT_CHECKSUM_OUTPUT" "$MAGISK_BOOT_OUTPUT" "$MAGISK_BOOT_CHECKSUM_OUTPUT"
+    "$BOOT_CHECKSUM_OUTPUT" "$MAGISK_BOOT_OUTPUT" "$MAGISK_BOOT_CHECKSUM_OUTPUT" \
+    "$VERIFICATION_OUTPUT"
 do
     if [ -e "$artifact" ]; then
         echo "ERROR: refusing to overwrite existing output: $artifact" >&2
@@ -184,8 +187,9 @@ cleanup() {
     if [ -n "$LOOP_VENDOR" ]; then losetup -d "$LOOP_VENDOR"; fi
     if [ -n "$LOOP_SYSTEM" ]; then losetup -d "$LOOP_SYSTEM"; fi
     if [ -n "$LOOP_USERDATA" ]; then losetup -d "$LOOP_USERDATA"; fi
-    rm -f "$PARTIAL_OUTPUT"
+    rm -f "$PARTIAL_OUTPUT" "$VERIFICATION_PARTIAL"
     if [ "$BUILD_COMPLETE" != 1 ]; then
+        rm -f "$VERIFICATION_OUTPUT"
         if [ "$CHECKSUM_CREATED" = 1 ]; then rm -f "$CHECKSUM_OUTPUT"; fi
         if [ "$MANIFEST_CREATED" = 1 ]; then rm -f "$MANIFEST_OUTPUT"; fi
         if [ "$OUTPUT_CREATED" = 1 ]; then rm -f "$OUTPUT"; fi
@@ -408,11 +412,14 @@ python3 "$SCRIPT_DIR/rg28xx_image.py" record-full-layout "$RAW" \
     --manifest "$BOARD_MANIFEST" >/dev/null
 python3 "$SCRIPT_DIR/verify_rg28xx_image.py" \
     --image "$RAW" \
+    --kernel-image "$KERNEL_IMAGE" \
     --kernel-dtb "$KERNEL_DTB" \
     --mali-module "$MALI_MODULE" \
     --repo-root "$REPO_ROOT" \
     --work-dir "$RAW_VERIFY" \
-    --output "$WORK/verification.json" >/dev/null
+    --output "$VERIFICATION_PARTIAL" >/dev/null
+python3 "$SCRIPT_DIR/validate_verification_report.py" "$VERIFICATION_PARTIAL"
+mv "$VERIFICATION_PARTIAL" "$VERIFICATION_OUTPUT"
 
 echo "[9/10] Compressing the flashable image"
 gzip -n -9 -c "$RAW" > "$PARTIAL_OUTPUT"
@@ -446,3 +453,4 @@ echo "Stock boot: $BOOT_OUTPUT"
 echo "Stock boot checksum: $BOOT_CHECKSUM_OUTPUT"
 echo "Magisk boot: $MAGISK_BOOT_OUTPUT"
 echo "Magisk boot checksum: $MAGISK_BOOT_CHECKSUM_OUTPUT"
+echo "Verification: $VERIFICATION_OUTPUT"

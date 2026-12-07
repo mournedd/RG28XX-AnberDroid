@@ -601,9 +601,10 @@ class HardwareFixTests(unittest.TestCase):
         self.assertIn("verify_rg28xx_image.py", builder)
         self.assertIn("package.rg28xx_dtb() != source_dtb", verifier)
         self.assertIn("data != source_mali", verifier)
-        self.assertIn("mounted_stat", verifier)
-        self.assertIn("verification.json", workflow)
-        self.assertIn("find \"$RUNNER_TEMP\"", workflow)
+        self.assertIn("parse_debugfs_stat", verifier)
+        self.assertIn('VERIFICATION_OUTPUT="${OUTPUT%.img.gz}.verification.json"', builder)
+        self.assertIn('"dist/${OUTPUT_NAME}.verification.json"', workflow)
+        self.assertNotIn('find "$RUNNER_TEMP"', workflow)
 
     def test_storage_guard_accepts_equal_geometry_only(self) -> None:
         script = REPO_ROOT / "devices/rg28xx/vendor/bin/rg28xx-grow-storage.sh"

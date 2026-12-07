@@ -1,10 +1,10 @@
 # RG28XX Android 11 development state
 
-_Last updated: 2026-12-07 — alpha.6 source audit and host validation complete_
+_Last updated: 2026-12-07 — alpha.6 final-image verifier and artifact-report corrections_
 
 ## Status and evidence boundaries
 
-- **Current phase:** alpha.6 commit `2140cd5adc81c368e4a5be9dd82edb31659f3a05` pushed; [Actions run 47806175845](https://github.com/mournedd/RG28XX-AnberDroid/actions/runs/47806175845) queued. Physical RG28XX validation pending.
+- **Current phase:** alpha.6 verification and artifact-publishing corrections prepared on `main`; a fresh GitHub Actions build is pending. Physical RG28XX validation is still pending.
 - **Repository:** `mournedd/RG28XX-AnberDroid`, branch `main`.
 - **Supplied base:** `d57616f7a6fa1bee6ab84647251bc662352d5e15` (alpha.4 physical test).
 - **Reconstructed source:** `a89fd412741c27309324f69dcec02c952ebdd0e4` (alpha.5); supplied source files match the checkout, excluding transient `__pycache__` files.
@@ -34,7 +34,7 @@ _Last updated: 2026-12-07 — alpha.6 source audit and host validation complete_
 - `0006`: returns real `-ENOMEM` allocation errors and rejects failed Sunxi ION heap creation with `IS_ERR`, so an absent heap cannot be silently accepted.
 - `patch_magisk_boot.sh`: selects `mmcblk0p8`, retains `LEGACYSAR=false`, and checks both values in the generated Magisk config. Root remains unverified; it does **not** fix the separate sepolicy abort.
 - `rg28xx-grow-storage.sh`: independently compares ext4 block count/block size with current partition sectors. It skips growth when equal and marks success only when `resize2fs` succeeded and equality is verified.
-- `verify_rg28xx_image.py`: read-only `debugfs` checks of finished image files, ownership/modes/contexts, vendor geometry/properties, exact Mali bytes and both DTB consumers. It also validates the exact raw size/GPT. Runs before compression.
+- `verify_rg28xx_image.py`: read-only `debugfs` checks of finished image files, numeric UID/GID, modes and SELinux contexts, vendor geometry/properties, exact Mali bytes, both DTB consumers and the source-built kernel payload. It also validates the exact raw size/GPT. Runs before compression. The verified report is written as `dist/RG28XX-Andr36oid-Android11-port-v6.verification.json`.
 - Version: `port-v6`, `v1.0.0-alpha.6`, vendor revision 6. Release metadata now says experimental Magisk patch, not working root.
 
 ## Build history and correction record
@@ -46,11 +46,15 @@ _Last updated: 2026-12-07 — alpha.6 source audit and host validation complete_
 - The final DTS was regenerated after stock timing and independently verified at `1747df3b731769423169f2eadb11ede7c9d2882386a7fd5639e55bf25f13a122`.
 - [Run 47806875365](https://github.com/mournedd/RG28XX-AnberDroid/actions/runs/47806875365) compiled the kernel and Mali module but failed only at the final DTS assertion: `dtc` prints single-digit hex as `<0x1>`, not `<0x01>`. The checker now compares parsed numeric property values instead of literal formatting.
 - [Run 47809129255](https://github.com/mournedd/RG28XX-AnberDroid/actions/runs/47809129255) passed the source-kernel job. Image assembly stopped at the added Magisk assertion: v31.1's `LEGACYSAR` is a shell default and is not serialized into `.magisk`. Verification now checks `mmcblk0p8` and `RECOVERYMODE=false` without inventing a `LEGACYSAR` entry.
+- [Run 47811028547](https://github.com/mournedd/RG28XX-AnberDroid/actions/runs/47811028547), commit `efe112f2c02a7bd4289137aa823374b09a816fc6`, compiled the source kernel and assembled the image but failed final verification on `/etc/dispconfigs/homlet-default.json`. `mounted_stat()` incorrectly looked for `Uid: 0/` and `Gid: 0/`; actual e2fsprogs `debugfs stat` output uses `User:     0   Group:     0`. The parser now extracts both decimal IDs and independently requires UID 0 and GID 0, plus a regular file, exact mode and exact quoted `security.selinux` context. A root-owned ext4 fixture generated with e2fsprogs 1.47.2 confirms this format and passes the new parser. No ownership, mode or SELinux check was relaxed.
+- A second confirmed publishing blocker was found in the same scripts: the completed report was `$WORK/verification.json`, which the cleanup trap deleted, while the publish step searched `$RUNNER_TEMP`. The build now validates a temporary report before moving it to `dist/RG28XX-Andr36oid-Android11-port-v6.verification.json`. Both build-product verification and prerelease publication validate that durable report with `scripts/validate_verification_report.py`; the temporary search is removed. Cleanup retains the durable report only after a complete build and always removes partial reports. Existing `dist/` artifact and release uploads include the JSON.
+- As a narrow additional check, final boot verification decompresses the supplied source-built kernel gzip and compares it byte-for-byte with `BootImage.kernel`. A mismatch now fails verification. DTB and Mali comparisons remain mandatory.
 
 ## Local validation completed
 
-- 33 Python unit tests pass, including positive/negative storage geometry, vsync semantics, audio bindings, CMA failure, Magisk preinit and artifact-verification checks.
-- `python3 scripts/rg28xx_image.py validate-tree`: PASS (25 files).
+- 45 Python unit tests pass, including positive/negative real-format `debugfs` metadata, independent UID/GID rejection, exact mode/context checks, valid/invalid report handling, report cleanup and durable publication-path checks, source-kernel payload comparison, and the existing storage/display/audio/ION/Magisk checks.
+- A small local ext4 fixture (no mount or firmware build) exercised the real `debugfs` command with UID/GID 0, mode `0644`, and `security.selinux (33) = "u:object_r:vendor_configs_file:s0"`; `mounted_stat()` passed.
+- `python3 scripts/rg28xx_image.py validate-tree`: PASS (26 files).
 - All vendor shell scripts and the three main build scripts pass `bash -n`.
 - Python compilation passes for image tooling and tests.
 - Exact kernel/DTS patch dry-runs pass for `0001`, `0003`, `0005` and `0006`; `0002` and `0004` apply to the pinned DTS.
@@ -60,7 +64,7 @@ _Last updated: 2026-12-07 — alpha.6 source audit and host validation complete_
 
 ## Outstanding work and blockers
 
-1. Build alpha.6 in GitHub Actions; inspect logs and generated verification report before publishing.
+1. Build alpha.6 in GitHub Actions; inspect logs and generated `dist/RG28XX-Andr36oid-Android11-port-v6.verification.json`, checksums, boot images, manifests, workflow artifact and prerelease assets. A successful image build is not evidence of physical hardware functionality.
 2. Physical test must cover native 480x640 scanout, upright 640x480 UI, panel timing, both early/Android stages, TF1 reliability, full `sys.boot_completed`, GPU allocation/composition, audio card/output, controls, and root.
 3. Magisk still needs sepolicy support for this legacy handoff. `su` remains unverified. Do not force the incompatible two-stage boot route.
 4. The incompatible Android 12 KeyMint service and remaining platform/framework stalls must be inspected from the generated vendor image and runtime logs; they are not fixed by this milestone.

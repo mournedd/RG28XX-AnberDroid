@@ -174,6 +174,8 @@ jobs:
           (cd dist && sha256sum --check "${OUTPUT_NAME}.stock-boot.img.sha256")
           (cd dist && sha256sum --check "${OUTPUT_NAME}.magisk-boot.img.sha256")
           python3 -m json.tool "dist/${OUTPUT_NAME}.manifest.json" >/dev/null
+          python3 scripts/validate_verification_report.py \
+            "dist/${OUTPUT_NAME}.verification.json"
           test -s "dist/${OUTPUT_NAME}.img.gz"
           test -s "dist/${OUTPUT_NAME}.stock-boot.img"
           test -s "dist/${OUTPUT_NAME}.magisk-boot.img"
@@ -200,10 +202,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          verification_report="$(find "$RUNNER_TEMP" -maxdepth 2 -type f -name verification.json -print -quit)"
-          test -s "$verification_report"
-          cp "$verification_report" "dist/${OUTPUT_NAME}.verification.json"
-          python3 -m json.tool "dist/${OUTPUT_NAME}.verification.json" >/dev/null
+          python3 scripts/validate_verification_report.py \
+            "dist/${OUTPUT_NAME}.verification.json"
           assets=(dist/*)
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             git tag --force "$RELEASE_TAG" "$GITHUB_SHA"

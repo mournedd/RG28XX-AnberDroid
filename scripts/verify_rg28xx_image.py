@@ -9,9 +9,11 @@ all userdata, or require a complete partition in memory.
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 
 from rg28xx_image import (
@@ -38,25 +40,56 @@ def mounted_read(root: Path, relative: str) -> bytes:
     return result.stdout
 
 
-def mounted_stat(root: Path, relative: str) -> dict[str, object]:
+def parse_debugfs_stat(
+    output: str, expected_mode: str, expected_context: str, relative: str
+) -> dict[str, object]:
+    """Validate root-owned regular-file metadata emitted by debugfs stat."""
+    # e2fsprogs prints, for example:
+    # User:     0   Group:     0   Project:     0   Size: 239
+    ownership = re.search(r"(?m)^User:\s*(\d+)\s+Group:\s*(\d+)(?:\s|$)", output)
+    if not ownership:
+        raise PortError("debugfs stat output is missing numeric user/group IDs")
+    mode = re.search(r"(?m)^Inode:\s+\d+\s+Type:\s+regular\s+Mode:\s+(0[0-7]{3})\s", output)
+    if not mode:
+        raise PortError("debugfs stat output is missing a regular-file mode")
+    if mode.group(1) != expected_mode:
+        raise PortError(f"unexpected file mode: {mode.group(1)}")
+    context = re.search(
+        r'(?m)^\s*security\.selinux\s+\(\d+\)\s+=\s+"(u:[a-zA-Z0-9_]+:[a-zA-Z0-9_]+:s0(?::[0-9c.,]+)?)"\s*$',
+        output,
+    )
+    if not context:
+        raise PortError("debugfs stat output is missing a valid SELinux context")
+    if context.group(1) != expected_context:
+        raise PortError(f"unexpected SELinux context: {context.group(1)}")
+    uid = int(ownership.group(1))
+    gid = int(ownership.group(2))
+    if uid != 0:
+        raise PortError(f"non-root UID on {relative}: {uid}")
+    if gid != 0:
+        raise PortError(f"non-root GID on {relative}: {gid}")
+    return {
+        "uid": uid,
+        "gid": gid,
+        "mode": mode.group(1),
+        "selinux": context.group(1),
+        "output": output,
+    }
+
+
+def mounted_stat(root: Path, relative: str, mode: str, context: str) -> dict[str, object]:
     result = subprocess.run(
         ["debugfs", "-R", f"stat {relative}", str(root)],
         check=True,
         capture_output=True,
         text=True,
     )
-    values = {"output": result.stdout}
-    for key, expected in (
-        ("uid", "Uid: 0/"),
-        ("gid", "Gid: 0/"),
-        ("selinux", "u:object_r:"),
-    ):
-        values[key] = expected in result.stdout
-    return values
+    return parse_debugfs_stat(result.stdout, mode, context, relative)
 
 
 def verify_image(
     image: Path,
+    kernel_image: Path,
     kernel_dtb: Path,
     mali_module: Path,
     repo_root: Path,
@@ -64,6 +97,9 @@ def verify_image(
 ) -> dict[str, object]:
     if image.stat().st_size != EXPECTED_RAW_BYTES:
         raise PortError(f"unexpected raw image size: {image.stat().st_size}")
+    source_kernel = gzip.decompress(kernel_image.read_bytes())
+    if not source_kernel:
+        raise PortError("empty source-built kernel")
     source_dtb = kernel_dtb.read_bytes()
     source_mali = mali_module.read_bytes()
     if not source_mali:
@@ -75,6 +111,8 @@ def verify_image(
         boot = BootImage(stream.read(BOOT_SIZE))
         stream.seek(BOOT_PACKAGE_OFFSET)
         package = SunxiPackage(stream.read(BOOT_PACKAGE_SIZE))
+    if boot.kernel != source_kernel:
+        raise PortError("Android boot does not contain the exact source-built kernel payload")
     if boot.dtb != source_dtb or package.rg28xx_dtb() != source_dtb:
         raise PortError("Android boot and U-Boot package do not contain the exact source DTB")
 
@@ -109,19 +147,20 @@ def verify_image(
     ]
     checked_files = []
     for partition, relative, context, mode in checks:
-        stat_result = mounted_stat(partitions[partition], relative)
-        if not all(stat_result[key] for key in ("uid", "gid", "selinux")):
-            raise PortError(f"missing root ownership or SELinux context on {relative}")
+        stat_result = mounted_stat(partitions[partition], relative, mode, context)
         data = mounted_read(partitions[partition], relative)
         if partition == "appfs" and relative.endswith("mali_kbase.ko"):
             if data != source_mali:
                 raise PortError("installed Mali module differs from the source-built module")
-        if not context.encode() in stat_result["output"].encode():
-            raise PortError(f"unexpected SELinux context on {relative}: {stat_result['output']}")
-        mode_text = stat_result["output"]
-        if f"Mode: {mode}" not in mode_text:
-            raise PortError(f"unexpected mode on {relative}")
-        checked_files.append(relative)
+        checked_files.append(
+            {
+                "path": relative,
+                "uid": stat_result["uid"],
+                "gid": stat_result["gid"],
+                "mode": stat_result["mode"],
+                "selinux": stat_result["selinux"],
+            }
+        )
 
     config = json.loads(mounted_read(partitions["appfs"], "/etc/dispconfigs/homlet-default.json"))
     display = config["Display0"]
@@ -138,8 +177,10 @@ def verify_image(
     mount_report.update(
         {
             "status": "PASS",
+            "boot_kernel_matches_source": True,
             "both_dtb_consumers_match": True,
             "mounted_file_checks": checked_files,
+            "source_kernel_sha256": hashlib.sha256(source_kernel).hexdigest(),
             "source_kernel_dtb_sha256": hashlib.sha256(source_dtb).hexdigest(),
             "source_mali_sha256": hashlib.sha256(source_mali).hexdigest(),
             "partition_images_used_for_debugfs": [str(path) for path in partitions.values()],
@@ -151,6 +192,7 @@ def verify_image(
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", required=True, type=Path)
+    parser.add_argument("--kernel-image", required=True, type=Path)
     parser.add_argument("--kernel-dtb", required=True, type=Path)
     parser.add_argument("--mali-module", required=True, type=Path)
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[1])
@@ -160,6 +202,7 @@ def main() -> int:
     try:
         result = verify_image(
             args.image,
+            args.kernel_image,
             args.kernel_dtb,
             args.mali_module,
             args.repo_root.resolve(),
