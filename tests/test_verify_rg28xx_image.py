@@ -55,6 +55,15 @@ class DebugfsMetadataTests(unittest.TestCase):
         self.assertEqual(result["mode"], "0644")
         self.assertEqual(result["selinux"], self.context)
 
+    def test_nul_terminated_selinux_context_from_ci_debugfs_passes(self) -> None:
+        output = ROOT_DEBUGFS_STAT.replace(
+            'security.selinux (33) = "u:object_r:vendor_configs_file:s0"',
+            'security.selinux (34) = "u:object_r:vendor_configs_file:s0\\000"',
+        )
+        result = self.parse(output)
+        self.assertEqual(result["selinux"], self.context)
+        self.assertEqual((result["uid"], result["gid"], result["mode"]), (0, 0, "0644"))
+
     def test_uid_and_gid_are_validated_independently(self) -> None:
         for field, old, new in (
             ("UID", "User:     0", "User:  1000"),
