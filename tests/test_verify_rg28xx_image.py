@@ -107,6 +107,29 @@ class DebugfsMetadataTests(unittest.TestCase):
         with self.assertRaisesRegex(PortError, "missing valid SELinux context"):
             self.parse(output)
 
+    def test_each_finished_file_uses_its_complete_expected_context(self) -> None:
+        source = (REPO_ROOT / "scripts/verify_rg28xx_image.py").read_text(encoding="utf-8")
+        checks = source.split("    checks = [", 1)[1].split("    ]", 1)[0]
+        for context in (
+            "u:object_r:vendor_configs_file:s0",
+            "u:object_r:vendor_file:s0",
+            "u:object_r:system_file:s0",
+        ):
+            self.assertIn(f'"{context}"', checks)
+        self.assertEqual(checks.count("u:object_r:vendor_file:s0"), 2)
+        for path, context in (
+            (self.relative, self.context),
+            ("/build.prop", "u:object_r:vendor_file:s0"),
+            ("/lib/modules/mali_kbase.ko", "u:object_r:vendor_file:s0"),
+            ("/app/RG28XXHome/RG28XXHome.apk", "u:object_r:system_file:s0"),
+        ):
+            with self.subTest(path=path):
+                output = ROOT_DEBUGFS_STAT.replace(self.context, context).replace(
+                    "security.selinux (33)", f"security.selinux ({len(context) + 1})"
+                )
+                result = verifier.parse_debugfs_stat(output, "0644", context, path)
+                self.assertEqual(result["selinux"], context)
+
     def test_mounted_stat_parses_actual_command_output(self) -> None:
         completed = subprocess.CompletedProcess([], 0, stdout=ROOT_DEBUGFS_STAT, stderr="")
         with mock.patch.object(verifier.subprocess, "run", return_value=completed) as run:

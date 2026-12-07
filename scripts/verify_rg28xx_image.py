@@ -144,10 +144,15 @@ def verify_image(
 
     mount_roots = {"rootfs": "/system", "appfs": "/vendor", "UDISK": "/product"}
     checks = [
-        ("appfs", "/etc/dispconfigs/homlet-default.json", "vendor_configs_file", "0644"),
-        ("appfs", "/build.prop", "vendor_file", "0644"),
-        ("appfs", "/lib/modules/mali_kbase.ko", "vendor_file", "0644"),
-        ("UDISK", "/app/RG28XXHome/RG28XXHome.apk", "system_file", "0644"),
+        (
+            "appfs",
+            "/etc/dispconfigs/homlet-default.json",
+            "u:object_r:vendor_configs_file:s0",
+            "0644",
+        ),
+        ("appfs", "/build.prop", "u:object_r:vendor_file:s0", "0644"),
+        ("appfs", "/lib/modules/mali_kbase.ko", "u:object_r:vendor_file:s0", "0644"),
+        ("UDISK", "/app/RG28XXHome/RG28XXHome.apk", "u:object_r:system_file:s0", "0644"),
     ]
     checked_files = []
     for partition, relative, context, mode in checks:
