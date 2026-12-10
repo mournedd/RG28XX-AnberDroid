@@ -2,6 +2,15 @@
 
 _Last updated: 2026-12-07 — alpha.6 final-image verifier and artifact-report corrections_
 
+## 2026-12-10 storage and reliability work
+
+The `codex/compact-userdata-and-port-fixes` branch implements pre-handoff GPT
+restoration, compact build integration, storage recovery tests and additional
+port fixes. See [STORAGE_AND_PORT_AUDIT.md](STORAGE_AND_PORT_AUDIT.md). Earlier
+full-layout requirements remain applicable to the inherited native validator;
+the new wrapper restores that layout before executing it. Hardware validation
+remains pending. Production readiness must not be inferred from source tests.
+
 ## Status and evidence boundaries
 
 - **Current phase:** alpha.6 verification and artifact-publishing corrections prepared on `main`; a fresh GitHub Actions build is pending. Physical RG28XX validation is still pending.

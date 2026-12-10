@@ -12,7 +12,8 @@ only boot0, U-Boot and battery artwork are retained from it. The kernel, both
 DTB copies, and the matching Mali module must be supplied by the source build.
 The output includes an experimental Magisk patch with the supplied official APK.
 Working root requires a successful device-side Magisk boot and `su` test. It preserves
-the complete V43 GPT and 8 GiB userdata partition required by native startup.
+a 512 MiB userdata seed when --storage-init is supplied. Its early wrapper restores
+the V43 GPT before native startup; cards must still hold the original 12.1 GB layout.
 EOF
 }
 
@@ -23,6 +24,7 @@ MAGISK_VERSION=
 KERNEL_IMAGE=
 KERNEL_DTB=
 MALI_MODULE=
+STORAGE_INIT=
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --use-donor-kernel)
@@ -52,6 +54,11 @@ while [ "$#" -gt 0 ]; do
         --kernel-dtb)
             [ "$#" -ge 2 ] || { echo "ERROR: --kernel-dtb requires a path" >&2; exit 2; }
             KERNEL_DTB="$(realpath "$2")"
+            shift 2
+            ;;
+        --storage-init)
+            [ "$#" -ge 2 ] || { echo "ERROR: --storage-init requires a path" >&2; exit 2; }
+            STORAGE_INIT="$(realpath "$2")"
             shift 2
             ;;
         --mali-module)
@@ -265,6 +272,9 @@ VENDOR_ROOT="$MNT_VENDOR"
 PRODUCT_ROOT="$MNT_PRODUCT"
 for required in \
     "$SYSTEM_ROOT/build.prop" \
+    "$SYSTEM_ROOT/bin/e2fsck" \
+    "$SYSTEM_ROOT/bin/resize2fs" \
+    "$SYSTEM_ROOT/bin/dumpe2fs" \
     "$SYSTEM_ROOT/bin/hw/android.hidl.allocator@1.0-service" \
     "$VENDOR_ROOT/build.prop" \
     "$VENDOR_ROOT/bin/rg34xx-grow-storage" \
@@ -280,6 +290,13 @@ do
 done
 
 echo "[5/10] Applying the RG28XX Android hardware overlay"
+# The donor ships an Android 12 AIDL KeyMint service alongside the working
+# Android 11 keymaster 3.0 stack. It crashes against this platform's libbinder.
+# Keep the older HAL and its private keymaster30 libraries intact.
+rm -f "$VENDOR_ROOT/etc/init/android.hardware.security.keymint-service.rc"
+for fragment in "$VENDOR_ROOT/etc/vintf/manifest.xml" "$VENDOR_ROOT"/etc/vintf/manifest/*.xml; do
+    [ ! -f "$fragment" ] || python3 "$SCRIPT_DIR/rg28xx_image.py" patch-vintf "$fragment" >/dev/null
+done
 rm -f \
     "$VENDOR_ROOT/bin/rg34xx-boot-trim.sh" \
     "$VENDOR_ROOT/bin/rg34xx-default-home.sh" \
@@ -316,6 +333,13 @@ do
 done
 
 cp -a "$REPO_ROOT/devices/rg28xx/vendor/." "$VENDOR_ROOT/"
+# cp -a preserves checkout UID/GID on directories too (1001 in Actions).
+# Only normalize directories supplied by our overlay and their vendor root.
+while IFS= read -r -d '' directory; do
+    relative=${directory#"$REPO_ROOT/devices/rg28xx/vendor"}
+    chown 0:0 "$VENDOR_ROOT$relative"
+    chmod 0755 "$VENDOR_ROOT$relative"
+done < <(find "$REPO_ROOT/devices/rg28xx/vendor" -type d -print0)
 mkdir -p "$VENDOR_ROOT/lib/modules"
 cp "$MALI_MODULE" "$VENDOR_ROOT/lib/modules/mali_kbase.ko"
 chown 0:0 "$VENDOR_ROOT/lib/modules/mali_kbase.ko"
@@ -355,7 +379,7 @@ find "$VENDOR_ROOT/bin" -maxdepth 1 -type f -name 'rg28xx-*.sh' -exec chmod 0755
 find "$VENDOR_ROOT/etc" -type f \
     \( -name 'rg28xx-*' -o -name 'Anbernic_RG28XX_Controller.kl' -o -name 'ANBERNIC-keys.kl' \
        -o -name 'axp2202-pek.kl' -o -name 'gameconsole_unavailable_features.xml' \
-       -o -name 'fstab.sun50iw9p1' -o -path '*/rg28xx/retroarch/*' \
+       -o -name 'init.sun50iw9p1.rc' -o -name 'fstab.sun50iw9p1' -o -path '*/rg28xx/retroarch/*' \
        -o -path '*/dispconfigs/homlet-default.json' \) \
     -exec chown 0:0 {} + -exec chmod 0644 {} +
 set_selinux u:object_r:vendor_file:s0 \
@@ -367,7 +391,7 @@ while IFS= read -r -d '' file; do
 done < <(find "$VENDOR_ROOT/etc" -type f \
     \( -name 'rg28xx-*' -o -name 'Anbernic_RG28XX_Controller.kl' -o -name 'ANBERNIC-keys.kl' \
        -o -name 'axp2202-pek.kl' -o -name 'gameconsole_unavailable_features.xml' \
-       -o -name 'fstab.sun50iw9p1' -o -path '*/rg28xx/retroarch/*' \
+       -o -name 'init.sun50iw9p1.rc' -o -name 'fstab.sun50iw9p1' -o -path '*/rg28xx/retroarch/*' \
        -o -path '*/dispconfigs/homlet-default.json' \) -print0)
 
 sync
@@ -409,11 +433,25 @@ MAGISK_BOOT_CHECKSUM_CREATED=1
 echo "[8/10] Validating the full native startup layout"
 LOOP_USERDATA="$(losetup --find --show --offset 3510632448 --sizelimit 8589934592 "$RAW")"
 check_ext4 "$LOOP_USERDATA"
+if [ -n "$STORAGE_INIT" ]; then
+    resize2fs "$LOOP_USERDATA" 496M
+    check_ext4 "$LOOP_USERDATA"
+fi
 losetup -d "$LOOP_USERDATA"; LOOP_USERDATA=
-python3 "$SCRIPT_DIR/rg28xx_image.py" record-full-layout "$RAW" \
-    --manifest "$BOARD_MANIFEST" >/dev/null
+VERIFY_STORAGE_ARGS=()
+if [ -n "$STORAGE_INIT" ]; then
+    python3 "$SCRIPT_DIR/compact_rg28xx_image.py" --image "$RAW" \
+        --helper "$STORAGE_INIT" --stock-boot "$BOOT_OUTPUT" \
+        --magisk-boot "$MAGISK_BOOT_OUTPUT" --manifest "$BOARD_MANIFEST"
+    (cd "$BOOT_OUTPUT_DIR" && sha256sum "$BOOT_OUTPUT_NAME" > "${BOOT_OUTPUT_NAME}.sha256")
+    (cd "$MAGISK_BOOT_OUTPUT_DIR" && sha256sum "$MAGISK_BOOT_OUTPUT_NAME" > "${MAGISK_BOOT_OUTPUT_NAME}.sha256")
+    VERIFY_STORAGE_ARGS=(--storage-init "$STORAGE_INIT")
+else
+    python3 "$SCRIPT_DIR/rg28xx_image.py" record-full-layout "$RAW" \
+        --manifest "$BOARD_MANIFEST" >/dev/null
+fi
 python3 "$SCRIPT_DIR/verify_rg28xx_image.py" \
-    --image "$RAW" \
+    --image "$RAW" "${VERIFY_STORAGE_ARGS[@]}" \
     --kernel-image "$KERNEL_IMAGE" \
     --kernel-dtb "$KERNEL_DTB" \
     --mali-module "$MALI_MODULE" \

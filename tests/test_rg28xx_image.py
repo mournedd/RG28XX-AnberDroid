@@ -416,17 +416,17 @@ class LayoutAndPatchTests(unittest.TestCase):
             workflow,
         )
 
-    def test_workflow_publishes_overwritable_prerelease(self) -> None:
+    def test_workflow_preserves_existing_prerelease(self) -> None:
         workflow = (REPO_ROOT / ".github/workflows/build-rg28xx-image.yml").read_text(
             encoding="utf-8"
         )
         self.assertIn("contents: write", workflow)
-        self.assertIn("RELEASE_TAG: v1.0.0-alpha.6", workflow)
+        self.assertIn("RELEASE_TAG: v1.0.0-alpha.7", workflow)
         self.assertIn("baseos-rg28xx-1.5.4.img.zip", workflow)
         self.assertNotIn("inputs.use_donor_kernel", workflow)
-        self.assertIn('git push --force origin "refs/tags/${RELEASE_TAG}"', workflow)
-        self.assertIn('gh release upload "$RELEASE_TAG" "${assets[@]}"', workflow)
-        self.assertIn("--clobber", workflow)
+        self.assertNotIn("git push --force", workflow)
+        self.assertIn('if: ${{ inputs.publish_release }}', workflow)
+        self.assertNotIn("--clobber", workflow)
         self.assertIn("--prerelease", workflow)
 
     def test_workflow_builds_launcher_and_publishes_recovery_assets(self) -> None:
@@ -628,7 +628,8 @@ class HardwareFixTests(unittest.TestCase):
                 destination = sandbox / executable
                 destination.write_text("#!/bin/sh\nexit 0\n")
                 destination.chmod(0o755)
-            helper = script.read_text().split('if storage_matches_partition; then', 1)[0]
+            helper = script.read_text().split('\nif storage_matches_partition && partition_fills_card; then', 1)[0]
+            helper = helper.replace("export PATH=/system/bin:/vendor/bin", "export PATH=/usr/bin:/bin")
             helper = helper.replace("/sys/class/block/mmcblk0p8/size", str(sandbox / "size"))
             helper = helper.replace("dumpe2fs -h /dev/block/mmcblk0p8", str(sandbox / "dumpe2fs") + " /dev/block/mmcblk0p8")
             environment = dict(os.environ, PATH=f"{sandbox}:{os.environ['PATH']}")

@@ -1,3 +1,19 @@
+# Port v7: compact storage and reliability fixes
+
+This revision adds a 512 MiB userdata seed and restores the original GPT before
+native startup validation, then expands storage before mounting `/data`. Raw
+image size is approximately 4.05 GB; a 16 GB or larger card is still required.
+
+It also fixes storage completion/retry logic, removes the incompatible Android
+12 KeyMint service, corrects overlay ownership and verification, and improves
+launcher command handling, root detection and app refresh. See
+[the audit](STORAGE_AND_PORT_AUDIT.md) for exact changes and evidence.
+
+Hardware validation and the separate Magisk/sepolicy issue remain outstanding.
+Do not interpret successful compilation as a production hardware certification.
+
+---
+
 # RG28XX Andr36oid Android 11 Port v6
 
 > [!WARNING]

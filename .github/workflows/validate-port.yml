@@ -1,0 +1,33 @@
+name: Validate port changes
+on:
+  push:
+    branches: ['codex/**']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install verification tools
+        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu e2fsprogs
+      - name: Unit and shell tests
+        run: |
+          python3 -m unittest discover -s tests -v
+          python3 scripts/rg28xx_image.py validate-tree
+          for script in scripts/*.sh devices/rg28xx/vendor/bin/*.sh; do bash -n "$script"; done
+      - name: Cross compile early storage init
+        run: |
+          aarch64-linux-gnu-gcc -static -Os -std=gnu99 -Wall -Wextra -Werror \
+            native/rg28xx-storage-init.c -o /tmp/rg28xx-storage-init
+          ! aarch64-linux-gnu-readelf -l /tmp/rg28xx-storage-init | grep -q INTERP
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - name: Build and lint launcher
+        run: gradle -p launcher --no-daemon :app:assembleDebug :app:lintDebug

@@ -320,8 +320,8 @@ def validate_rg28xx_kernel(kernel: bytes) -> bytes:
 
 def parse_gpt(stream) -> list[dict[str, object]]:
     stream.seek(SECTOR_SIZE)
-    header = stream.read(92)
-    if len(header) != 92 or header[:8] != b"EFI PART":
+    header = stream.read(SECTOR_SIZE)
+    if len(header) != SECTOR_SIZE or header[:8] != b"EFI PART":
         raise PortError("missing primary GPT header")
     header_size = struct.unpack_from("<I", header, 12)[0]
     header_crc = struct.unpack_from("<I", header, 16)[0]
@@ -369,6 +369,8 @@ def verify_android_layout(
     partitions = parse_gpt(stream)
     actual = [(p["name"], p["offset"], p["bytes"]) for p in partitions]
     expected = list(EXPECTED_PARTITIONS)
+    if [p["index"] for p in partitions] != list(range(1, 9)):
+        raise PortError("Android partition numbers must be contiguous p1 through p8")
     compact_ok = False
     if allow_compact_userdata and len(actual) == len(expected):
         compact_ok = (
@@ -525,6 +527,8 @@ def record_full_layout(image_path: Path) -> dict[str, object]:
             raise PortError("missing primary GPT header")
         backup_gpt_lba = struct.unpack_from("<Q", primary, 32)[0]
 
+    if filesystem_bytes > partitions[-1]["bytes"]:
+        raise PortError("userdata filesystem extends beyond its partition")
     raw_image_bytes = image_path.stat().st_size
     if backup_gpt_lba != EXPECTED_BACKUP_GPT_LBA:
         raise PortError(
@@ -1067,7 +1071,7 @@ PROPERTY_SETS = {
         "ro.product.vendor.model": "RG28XX",
         "ro.product.vendor.name": "rg28xx",
         "ro.product.board": "rg28xx",
-        "ro.vendor.rg28xx.port_revision": "6",
+        "ro.vendor.rg28xx.port_revision": "7",
         "ro.sf.hwrotation": "270",
         "persist.logd.size": "262144",
         "ro.logd.size.stats": "65536",
@@ -1119,7 +1123,7 @@ PROPERTY_SETS = {
         "ro.product.manufacturer": "Anbernic",
         "ro.product.model": "RG28XX",
         "ro.product.name": "rg28xx",
-        "ro.andr36oid.version": "rg28xx-port-v6",
+        "ro.andr36oid.version": "rg28xx-port-v7",
     },
 }
 
@@ -1168,7 +1172,8 @@ def patch_vintf(path: Path) -> list[str]:
     removed = []
     for hal in list(root.findall("hal")):
         name = hal.findtext("name")
-        if name in {"android.hardware.bluetooth", "android.hardware.camera.provider"}:
+        if name in {"android.hardware.bluetooth", "android.hardware.camera.provider",
+                    "android.hardware.security.keymint"}:
             root.remove(hal)
             removed.append(name)
     tree.write(path, encoding="unicode", xml_declaration=False)

@@ -47,20 +47,19 @@ public final class MainActivity extends Activity {
         getWindow().setFlags(
                 WindowManager.LayoutParams.FLAG_FULLSCREEN,
                 WindowManager.LayoutParams.FLAG_FULLSCREEN);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         hideSystemUi();
 
         bridge = new SystemBridge(this);
         homeView = new ConsoleHomeView(this, bridge);
         setContentView(homeView);
         homeView.requestFocus();
-        loadApplications();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         hideSystemUi();
+        loadApplications();
         if (homeView != null) {
             homeView.returnHome();
             homeView.refreshSystemState();
@@ -128,7 +127,9 @@ public final class MainActivity extends Activity {
             entries.sort(Comparator
                     .comparingInt((AppEntry entry) -> priority(entry.packageName))
                     .thenComparing(entry -> entry.label.toLowerCase()));
-            runOnUiThread(() -> homeView.setApplications(entries));
+            runOnUiThread(() -> {
+                if (!isDestroyed() && !isFinishing()) homeView.setApplications(entries);
+            });
         });
     }
 

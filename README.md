@@ -14,6 +14,12 @@ Alpha.6 retains those changes and corrects vsync, audio binding, GPU CMA
 allocation, Magisk preinit discovery and storage idempotence. It remains a
 hardware-test image, not a usable-display or working-root claim. Use a spare card.
 
+The storage/audit branch adds a 512 MiB userdata seed with an early GPT restore
+before native handoff. It produces a roughly 4.05 GB raw image and still requires
+a 16 GB or larger card. See [storage design and port audit](STORAGE_AND_PORT_AUDIT.md)
+for implementation, verified fixes and hardware acceptance requirements. Actions
+can build either layout; publishing a prerelease is now an explicit option.
+
 ## What the port changes
 
 - Replaces boot0 and the Allwinner U-Boot package with RG28XX versions.

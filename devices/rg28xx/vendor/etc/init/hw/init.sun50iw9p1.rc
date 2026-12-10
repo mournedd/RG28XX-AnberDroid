@@ -6,7 +6,7 @@ on early-init
     setrlimit memlock 8388608 8388608
 
 on init
-    write /dev/kmsg RG28XX_VENDOR_REVISION=6
+    write /dev/kmsg RG28XX_VENDOR_REVISION=7
     mkdir /dev/graphics 0755 root graphics
     symlink /dev/fb0 /dev/graphics/fb0
     symlink /dev/mali0 /dev/mali

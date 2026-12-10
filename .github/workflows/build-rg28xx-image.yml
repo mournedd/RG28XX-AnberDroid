@@ -4,6 +4,15 @@ run-name: Build RG28XX source-kernel image by @${{ github.actor }}
 
 on:
   workflow_dispatch:
+    inputs:
+      compact_userdata:
+        description: 'Experimental compact userdata with pre-handoff GPT restoration'
+        type: boolean
+        default: true
+      publish_release:
+        description: 'Publish a prerelease after verification (otherwise artifacts only)'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -64,6 +73,13 @@ jobs:
             work/input/rg28xx.dts \
             dist-kernel
 
+      - name: Build static early storage init
+        run: |
+          work/toolchain/bin/aarch64-linux-gnu-gcc -static -Os -std=gnu99 \
+            -Wall -Wextra -Werror native/rg28xx-storage-init.c \
+            -o dist-kernel/rg28xx-storage-init
+          ! work/toolchain/bin/aarch64-linux-gnu-readelf -l dist-kernel/rg28xx-storage-init | grep -q INTERP
+
       - name: Upload source-built board artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -87,9 +103,9 @@ jobs:
       MAGISK_URL: https://github.com/topjohnwu/Magisk/releases/download/v31.1/Magisk-v31.1.apk
       MAGISK_SHA256: 89cefac0a318afa39fb3880c45c87b036c05bc1ebf02a7a715b7f8d7c26ac6e7
       MAGISK_VERSION: v31.1
-      OUTPUT_NAME: RG28XX-Andr36oid-Android11-port-v6
-      RELEASE_TAG: v1.0.0-alpha.6
-      RELEASE_TITLE: RG28XX Andr36oid Android 11 Port v6 (Display, GPU, Audio Bring-up Test)
+      OUTPUT_NAME: RG28XX-Andr36oid-Android11-port-v7
+      RELEASE_TAG: v1.0.0-alpha.7
+      RELEASE_TITLE: RG28XX Andr36oid Android 11 Port v7 (Compact Storage Test)
 
     steps:
       - name: Check out port source
@@ -155,8 +171,14 @@ jobs:
             sha256sum --check --strict
 
       - name: Build flashable RG28XX image
+        env:
+          COMPACT_USERDATA: ${{ inputs.compact_userdata }}
         run: |
-          sudo scripts/build_rg28xx_port.sh \
+          storage_args=()
+          if [ "$COMPACT_USERDATA" = true ]; then
+            storage_args=(--storage-init work/kernel/rg28xx-storage-init)
+          fi
+          sudo scripts/build_rg28xx_port.sh "${storage_args[@]}" \
             --launcher-apk launcher/app/build/outputs/apk/debug/app-debug.apk \
             --magisk-apk work/Magisk.apk \
             --magisk-version "$MAGISK_VERSION" \
@@ -180,9 +202,11 @@ jobs:
           test -s "dist/${OUTPUT_NAME}.stock-boot.img"
           test -s "dist/${OUTPUT_NAME}.magisk-boot.img"
           raw_bytes="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["raw_image_bytes"])' "dist/${OUTPUT_NAME}.manifest.json")"
-          # The inherited native startup validator requires the complete V43
-          # layout, including the original backup GPT at LBA 23,635,967.
-          test "$raw_bytes" = 12101615616
+          if [ '${{ inputs.compact_userdata }}' = true ]; then
+            test "$raw_bytes" = 4047504896
+          else
+            test "$raw_bytes" = 12101615616
+          fi
 
       - name: Copy source-build provenance
         run: |
@@ -199,6 +223,7 @@ jobs:
           retention-days: 14
 
       - name: Publish experimental prerelease
+        if: ${{ inputs.publish_release }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -206,15 +231,9 @@ jobs:
             "dist/${OUTPUT_NAME}.verification.json"
           assets=(dist/*)
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            git tag --force "$RELEASE_TAG" "$GITHUB_SHA"
-            git push --force origin "refs/tags/${RELEASE_TAG}"
-            gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-              --target "$GITHUB_SHA" --title "$RELEASE_TITLE" \
-              --notes-file RELEASE_NOTES.md --prerelease --latest=false
-            gh release upload "$RELEASE_TAG" "${assets[@]}" \
-              --repo "$GITHUB_REPOSITORY" --clobber
-          else
-            gh release create "$RELEASE_TAG" "${assets[@]}" \
-              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-              --title "$RELEASE_TITLE" --notes-file RELEASE_NOTES.md --prerelease
+            echo "Refusing to replace an existing release; choose a new version tag" >&2
+            exit 1
           fi
+          gh release create "$RELEASE_TAG" "${assets[@]}" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "$RELEASE_TITLE" --notes-file RELEASE_NOTES.md --prerelease --latest=false

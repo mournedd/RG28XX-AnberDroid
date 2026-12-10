@@ -50,6 +50,10 @@ if [ ! -f "$pwr_marker" ]; then
         touch "$pwr_marker"
     fi
 fi
+if [ ! -f "$fn_marker" ] || [ ! -f "$pwr_marker" ]; then
+    say 'Owner settings did not verify; retry on the next service start'
+    exit 3
+fi
 setprop vendor.rg28xx.setup.ready 1
 say "Owner setup complete"
 exit 0

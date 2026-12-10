@@ -12,6 +12,8 @@ import argparse
 import gzip
 import hashlib
 import json
+import io
+import struct
 from pathlib import Path
 import re
 import subprocess
@@ -28,6 +30,7 @@ from rg28xx_image import (
     SunxiPackage,
     record_full_layout,
     verify_android_layout,
+    ext4_filesystem_bytes,
 )
 
 
@@ -94,8 +97,9 @@ def verify_image(
     mali_module: Path,
     repo_root: Path,
     work_dir: Path,
+    storage_init: Path | None = None,
 ) -> dict[str, object]:
-    if image.stat().st_size != EXPECTED_RAW_BYTES:
+    if storage_init is None and image.stat().st_size != EXPECTED_RAW_BYTES:
         raise PortError(f"unexpected raw image size: {image.stat().st_size}")
     source_kernel = kernel_image.read_bytes()
     try:
@@ -110,7 +114,7 @@ def verify_image(
         raise PortError("empty source-built Mali module")
 
     with image.open("rb") as stream:
-        verify_android_layout(stream)
+        partitions_layout = verify_android_layout(stream, allow_compact_userdata=storage_init is not None)
         stream.seek(BOOT_OFFSET)
         boot = BootImage(stream.read(BOOT_SIZE))
         stream.seek(BOOT_PACKAGE_OFFSET)
@@ -154,6 +158,19 @@ def verify_image(
         ("appfs", "/lib/modules/mali_kbase.ko", "u:object_r:vendor_file:s0", "0644"),
         ("UDISK", "/app/RG28XXHome/RG28XXHome.apk", "u:object_r:system_file:s0", "0644"),
     ]
+    overlay_root = repo_root / "devices/rg28xx/vendor"
+    overlay_files = sorted(path for path in overlay_root.rglob("*") if path.is_file())
+    for path in overlay_files:
+        relative = "/" + str(path.relative_to(overlay_root))
+        is_script = relative.startswith("/bin/")
+        checks.append(("appfs", relative,
+                       "u:object_r:vendor_file:s0" if is_script else "u:object_r:vendor_configs_file:s0",
+                       "0755" if is_script else "0644"))
+        if mounted_read(partitions["appfs"], relative) != path.read_bytes():
+            raise PortError(f"installed overlay differs from source: {relative}")
+    keymint_rc = mounted_read(partitions["appfs"], "/etc/init/android.hardware.security.keymint-service.rc")
+    if keymint_rc:
+        raise PortError("incompatible Android 12 KeyMint service is still enabled")
     checked_files = []
     for partition, relative, context, mode in checks:
         stat_result = mounted_stat(partitions[partition], relative, mode, context)
@@ -182,7 +199,35 @@ def verify_image(
         if required not in properties.splitlines():
             raise PortError(f"finished vendor property missing: {required}")
 
-    mount_report = record_full_layout(image)
+    if storage_init is None:
+        mount_report = record_full_layout(image)
+    else:
+        from compact_rg28xx_image import read_cpio, validate_gpt_pair, HEAD, TAIL
+        validate_gpt_pair(image)
+        entries = {n: d for n, _, d, _ in read_cpio(gzip.decompress(boot.ramdisk))}
+        if entries.get('init') != storage_init.read_bytes() or not entries.get('init.rg28xx-next'):
+            raise PortError('compact image lacks the exact early storage init or next init')
+        native_head = entries.get('rg28xx-storage/native-head', b'')
+        native_tail = entries.get('rg28xx-storage/native-tail', b'')
+        if len(native_head) != HEAD or len(native_tail) != TAIL:
+            raise PortError('compact image lacks native GPT restoration templates')
+        verify_android_layout(io.BytesIO(native_head))
+        if struct.unpack_from('<Q', native_head, 544)[0] != EXPECTED_RAW_BYTES // 512 - 1:
+            raise PortError('restoration template does not point at native backup GPT')
+        with image.open('rb') as stream:
+            if stream.read(HEAD) != entries.get('rg28xx-storage/compact-head'):
+                raise PortError('compact GPT does not match early init template')
+            filesystem_bytes = ext4_filesystem_bytes(stream, EXPECTED_PARTITIONS[-1][1])
+        if not 0 < filesystem_bytes <= partitions_layout[-1]['bytes'] == 512 * 1024 * 1024:
+            raise PortError('compact filesystem does not fit the seed partition')
+        mount_report = {
+            'partitions': partitions_layout, 'raw_image_bytes': image.stat().st_size,
+            'userdata_filesystem_bytes': filesystem_bytes,
+            'userdata_partition_bytes': partitions_layout[-1]['bytes'],
+            'compacted_userdata': True, 'startup_layout': 'rg28xx-pre-handoff-restore-v1',
+            'minimum_card_bytes': EXPECTED_RAW_BYTES,
+            'storage_init_sha256': hashlib.sha256(storage_init.read_bytes()).hexdigest(),
+        }
     mount_report.update(
         {
             "status": "PASS",
@@ -200,6 +245,7 @@ def verify_image(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--storage-init", type=Path)
     parser.add_argument("--image", required=True, type=Path)
     parser.add_argument("--kernel-image", required=True, type=Path)
     parser.add_argument("--kernel-dtb", required=True, type=Path)
@@ -216,6 +262,7 @@ def main() -> int:
             args.mali_module,
             args.repo_root.resolve(),
             args.work_dir,
+            args.storage_init,
         )
     except (OSError, PortError, subprocess.CalledProcessError) as error:
         parser.exit(2, f"ERROR: {error}\n")
