@@ -611,18 +611,15 @@ class HardwareFixTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "size").write_text("1024\n")
-            (root / "dumpe2fs").write_text(
+            (root / "tune2fs").write_text(
                 "#!/bin/sh\nprintf 'Block count:128\\nBlock size:4096\\n'\n"
             )
-            (root / "dumpe2fs").write_text(
-                "#!/bin/sh\nprintf 'Block count:128\\nBlock size:4096\\n'\n"
-            )
-            (root / "dumpe2fs").chmod(0o755)
+            (root / "tune2fs").chmod(0o755)
             (root / "grower").write_text("#!/bin/sh\necho GROWER_CALLED >&2\nexit 1\n")
             (root / "grower").chmod(0o755)
             sandbox = root / "sandbox"
             sandbox.mkdir()
-            for name in ("size", "dumpe2fs", "grower"):
+            for name in ("size", "tune2fs", "grower"):
                 (sandbox / name).symlink_to(root / name)
             for executable in ("mount", "umount", "mountpoint", "sync"):
                 destination = sandbox / executable
@@ -631,7 +628,7 @@ class HardwareFixTests(unittest.TestCase):
             helper = script.read_text().split('\nif storage_matches_partition && partition_fills_card; then', 1)[0]
             helper = helper.replace("export PATH=/system/bin:/vendor/bin", "export PATH=/usr/bin:/bin")
             helper = helper.replace("/sys/class/block/mmcblk0p8/size", str(sandbox / "size"))
-            helper = helper.replace("dumpe2fs -h /dev/block/mmcblk0p8", str(sandbox / "dumpe2fs") + " /dev/block/mmcblk0p8")
+            helper = helper.replace("tune2fs -l /dev/block/mmcblk0p8", str(sandbox / "tune2fs") + " /dev/block/mmcblk0p8")
             environment = dict(os.environ, PATH=f"{sandbox}:{os.environ['PATH']}")
             result = subprocess.run(["/bin/bash", "-n", str(script)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)

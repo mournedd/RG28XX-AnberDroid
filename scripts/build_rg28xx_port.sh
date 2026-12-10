@@ -274,7 +274,7 @@ for required in \
     "$SYSTEM_ROOT/build.prop" \
     "$SYSTEM_ROOT/bin/e2fsck" \
     "$SYSTEM_ROOT/bin/resize2fs" \
-    "$SYSTEM_ROOT/bin/dumpe2fs" \
+    "$SYSTEM_ROOT/bin/tune2fs" \
     "$SYSTEM_ROOT/bin/hw/android.hidl.allocator@1.0-service" \
     "$VENDOR_ROOT/build.prop" \
     "$VENDOR_ROOT/bin/rg34xx-grow-storage" \

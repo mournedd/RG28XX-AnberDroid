@@ -10,7 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class StorageBootTests(unittest.TestCase):
     def run_boot(self, *, disk=100000, partition=10000, blocks=1250,
-                 probe=10, grow=10, fsck=0, resize=0, mounted=False):
+                 probe=10, grow=10, fsck=0, resize=0, mounted=False,
+                 superblock_status=0):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             def file(name, content, executable=False):
@@ -27,7 +28,10 @@ class StorageBootTests(unittest.TestCase):
             commands.mkdir()
             def command(name, body):
                 file('commands/' + name, '#!/bin/sh\n' + body + '\n', True)
-            command('dumpe2fs', f'echo "Block count: $(cat {root}/blocks)"; echo "Block size: 4096"')
+            command('tune2fs', f'''[ "$1" = -l ] || exit 2
+echo "Block count: $(cat {root}/blocks)"
+echo "Block size: 4096"
+exit {superblock_status}''')
             command('grower', f'''echo "$1" >> {root}/calls
 if [ "$1" = --probe ]; then exit {probe}; fi
 [ {grow} != 10 ] || echo $(({disk} - 1000 - 2048)) > {root}/part
@@ -88,6 +92,9 @@ exit {resize}''')
 
     def test_failed_resize_is_not_marked_complete(self):
         self.assertFalse(self.run_boot(resize=1)[2])
+
+    def test_failed_superblock_read_cannot_mark_complete(self):
+        self.assertFalse(self.run_boot(superblock_status=1)[2])
 
     def test_stale_kernel_partition_requires_reboot_before_resize(self):
         code, calls, success = self.run_boot(grow=11)

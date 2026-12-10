@@ -12,8 +12,9 @@ storage_matches_partition() {
     rg28xx_partition_sectors="$(cat /sys/class/block/mmcblk0p8/size 2>/dev/null)"
     case "$rg28xx_partition_sectors" in ''|*[!0-9]*) return 1 ;; esac
     [ "$rg28xx_partition_sectors" -gt 0 ] || return 1
-    rg28xx_filesystem_blocks="$(dumpe2fs -h /dev/block/mmcblk0p8 2>/dev/null | awk -F: '/^Block count/ {gsub(/ /,"",$2); print $2; exit}')"
-    rg28xx_filesystem_block_size="$(dumpe2fs -h /dev/block/mmcblk0p8 2>/dev/null | awk -F: '/^Block size/ {gsub(/ /,"",$2); print $2; exit}')"
+    rg28xx_superblock="$(tune2fs -l /dev/block/mmcblk0p8 2>/dev/null)" || return 1
+    rg28xx_filesystem_blocks="$(printf '%s\n' "$rg28xx_superblock" | awk -F: '/^Block count/ {gsub(/ /,"",$2); print $2; exit}')"
+    rg28xx_filesystem_block_size="$(printf '%s\n' "$rg28xx_superblock" | awk -F: '/^Block size/ {gsub(/ /,"",$2); print $2; exit}')"
     case "$rg28xx_filesystem_blocks" in ''|*[!0-9]*) return 1 ;; esac
     case "$rg28xx_filesystem_block_size" in ''|*[!0-9]*) return 1 ;; esac
     [ "$rg28xx_filesystem_blocks" -gt 0 ] && [ "$rg28xx_filesystem_block_size" -gt 0 ] || return 1
