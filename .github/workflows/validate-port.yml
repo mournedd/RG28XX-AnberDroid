@@ -31,3 +31,13 @@ jobs:
           gradle-version: '8.10.2'
       - name: Build and lint launcher
         run: gradle -p launcher --no-daemon :app:assembleDebug :app:lintDebug
+  image:
+    # Same-repository code branches only. Never mount firmware on a PR event.
+    if: github.event_name == 'push'
+    needs: source
+    permissions:
+      contents: write
+    uses: ./.github/workflows/build-rg28xx-image.yml
+    with:
+      compact_userdata: true
+      publish_release: false

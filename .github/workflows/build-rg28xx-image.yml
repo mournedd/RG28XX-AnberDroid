@@ -3,6 +3,14 @@ name: Build RG28XX flashable image
 run-name: Build RG28XX source-kernel image by @${{ github.actor }}
 
 on:
+  workflow_call:
+    inputs:
+      compact_userdata:
+        type: boolean
+        default: true
+      publish_release:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       compact_userdata:
