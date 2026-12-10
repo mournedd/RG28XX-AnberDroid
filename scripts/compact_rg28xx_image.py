@@ -19,6 +19,7 @@ from rg28xx_image import (BOOT_OFFSET, BOOT_SIZE, BootImage, PortError,
 HEAD = 34 * 512
 TAIL = 33 * 512
 PREFIX = 'rg28xx-storage/'
+MIN_CARD_BYTES = 30_000_000_000
 
 
 def read_cpio(data: bytes) -> list[tuple[str, int, bytes, bytes]]:
@@ -153,7 +154,7 @@ def compact(image: Path, helper: Path, boots: list[Path], manifest: Path) -> dic
             raise PortError('wrong boot partition size')
         f.write(payload)
     result.update(compacted_userdata=True, startup_layout='rg28xx-pre-handoff-restore-v1',
-                  minimum_card_bytes=EXPECTED_RAW_BYTES,
+                  minimum_card_bytes=MIN_CARD_BYTES,
                   storage_init_sha256=hashlib.sha256(helper.read_bytes()).hexdigest())
     existing = json.loads(manifest.read_text())
     existing.update(result)

@@ -74,7 +74,7 @@ class CompactStorageTests(unittest.TestCase):
             root = Path(directory)
             image, head, small, tail = self.prepare(root)
             with image.open('r+b') as f:
-                f.truncate(16 * 1024**3)
+                f.truncate(32 * 1024**3)
                 f.seek(port.EXPECTED_PARTITIONS[-1][1])
                 f.write(b'userdata sentinel')
             # Exercise every combination of completed primary sector writes.
@@ -102,6 +102,15 @@ class CompactStorageTests(unittest.TestCase):
             self.assertEqual(subprocess.run([str(self.binary), str(image), str(root)]).returncode, 2)
             with image.open('rb') as f:
                 self.assertEqual(f.read(compact.HEAD), small)
+            # A 16 GB card fits the native layout, but the donor grower rejects
+            # it. Refuse before writes rather than boot with a 496 MiB /data.
+            for capacity in (16 * 1024**3, compact.MIN_CARD_BYTES - 512,
+                             (2 << 40) + 512):
+                with image.open('r+b') as f:
+                    f.truncate(capacity)
+                self.assertEqual(subprocess.run([str(self.binary), str(image), str(root)]).returncode, 2)
+                with image.open('rb') as f:
+                    self.assertEqual(f.read(compact.HEAD), small)
             with image.open('r+b') as f:
                 f.truncate(16 * 1024**3)
                 f.seek(1600)
@@ -120,6 +129,18 @@ class CompactStorageTests(unittest.TestCase):
             self.assertEqual(subprocess.run([str(self.binary), str(image), str(root)]).returncode, 2)
             with image.open('rb') as f:
                 self.assertEqual(f.read(compact.HEAD), small)
+
+    def test_minimum_supported_capacity_restores_native_layout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            image, head, small, tail = self.prepare(root)
+            with image.open('r+b') as f:
+                f.truncate(compact.MIN_CARD_BYTES)
+            self.assertEqual(subprocess.run([str(self.binary), str(image), str(root)]).returncode, 1)
+            with image.open('rb') as f:
+                self.assertEqual(f.read(compact.HEAD), head)
+                f.seek(port.EXPECTED_RAW_BYTES - compact.TAIL)
+                self.assertEqual(f.read(compact.TAIL), tail)
 
     def test_backup_crc_and_table_are_checked(self):
         with tempfile.TemporaryDirectory() as directory:

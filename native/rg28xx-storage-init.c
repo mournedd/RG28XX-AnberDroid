@@ -20,6 +20,9 @@
 #define HEAD (34 * 512)
 #define TAIL (33 * 512)
 #define NATIVE_BYTES UINT64_C(12101615616)
+/* The inherited grower accepts 30 GB through 2 TiB, independently of GPT fit. */
+#define MIN_CARD_BYTES UINT64_C(30000000000)
+#define MAX_CARD_BYTES (UINT64_C(2) << 40)
 static unsigned char original[HEAD], compact[HEAD], current[HEAD], tail[TAIL];
 
 static int read_exact(int fd, void *data, size_t size, off_t offset) {
@@ -63,7 +66,7 @@ static int restore(int fd, uint64_t capacity, const char *dir) {
     for (size_t i = 0; i < HEAD; i += 512)
         if (memcmp(current + i, original + i, 512) &&
             memcmp(current + i, compact + i, 512)) return 0;
-    if (capacity < NATIVE_BYTES) return -1;
+    if (capacity < MIN_CARD_BYTES || capacity > MAX_CARD_BYTES) return -1;
     /* Backup first; primary entries next; primary header last. Each stage is
      * flushed before the next, and native init never runs with stale partitions. */
     if (write_exact(fd, tail, TAIL, NATIVE_BYTES - TAIL) ||

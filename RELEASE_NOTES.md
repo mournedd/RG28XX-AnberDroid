@@ -2,7 +2,7 @@
 
 This revision adds a 512 MiB userdata seed and restores the original GPT before
 native startup validation, then expands storage before mounting `/data`. Raw
-image size is approximately 4.05 GB; a 16 GB or larger card is still required.
+image size is approximately 4.05 GB; a 32 GB or larger card is still required.
 
 It also fixes storage completion/retry logic, removes the incompatible Android
 12 KeyMint service, corrects overlay ownership and verification, and improves
@@ -80,7 +80,7 @@ repair.
 - stock and Magisk-patched boot images with checksums
 - source-build manifest and exact kernel configuration
 
-Flashing writes 12,101,615,616 bytes. A 16 GB or larger card is required.
+Flashing writes 12,101,615,616 bytes. A 32 GB or larger card is required.
 
 ## Retest priorities
 

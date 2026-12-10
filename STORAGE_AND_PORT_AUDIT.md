@@ -26,8 +26,11 @@ and puts a small, statically linked AArch64 init ahead of it.
    lets the inherited validated grower expand GPT to the card, then grows ext4.
    A deferred partition refresh causes a reboot before filesystem growth.
 
-**Minimum card capacity remains 12,101,615,616 bytes: use 16 GB or larger.**
-This is a smaller flash image, not support for 4 GB/8 GB cards. No partition start
+**Minimum supported card capacity is 30,000,000,000 bytes: use 32 GB or larger.**
+The inherited grower rejects smaller cards even when the native GPT fits. The
+early wrapper enforces its 30 GB–2 TiB range before writing a compact card.
+The earlier 16 GB recommendation was incorrect for automatic expansion.
+This is a smaller flash image, not support for 4 GB/8 GB/16 GB cards. No partition start
 moves; no filesystem is reformatted. Without `--storage-init`, the builder still
 supports the original full-size layout.
 
@@ -42,6 +45,8 @@ behaviour still require device testing; sector-atomic writes are not assumed.
 
 | Defect | Change |
 | --- | --- |
+| Build required a missing Android `dumpe2fs` | Use the shipped `tune2fs -l`; reject failed superblock reads. |
+| Grower silently rejected 16 GB cards | Enforce its supported 30 GB–2 TiB range before compact GPT restoration; require 32 GB or larger cards. |
 | Small GPT rejected before Android | Restore the exact native GPT before the existing init/validator runs. |
 | A full small filesystem incorrectly counted as expansion complete | Completion requires filesystem, partition and card geometry to agree. |
 | Already-grown GPT with small ext4 could exit on probe success | Resume filesystem growth independently of GPT growth. |
@@ -79,6 +84,14 @@ with the tester: first boot on multiple card sizes, repeat cold/warm boots,
 `/data` size and persistence, recovery boot, interruption/retry, display, sound,
 GPU, controls, thermal behaviour, suspend, charging, USB and actual Magisk `su`.
 This audit is not a claim that the whole inherited port is production-proven.
+
+The final compact-image verifier also executes the actual donor `tune2fs -l`
+and grower under QEMU user-mode emulation, using extracted Android libraries and
+regular sparse fixtures only. It requires the real seed filesystem size to fit
+the partition and checks grower plans at 30 GB, 32 GB and 64 GB, plus rejection at
+16 GB. These checks passed locally against the pinned V43 input and its 496 MiB
+seed. QEMU does not emulate MMC partition refresh, PID 1 or physical power loss.
+Local compact builds require `qemu-user` and `binutils` as well as image tools.
 
 ## DTS/DTB compatibility
 

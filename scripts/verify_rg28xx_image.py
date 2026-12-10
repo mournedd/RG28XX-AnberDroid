@@ -202,7 +202,7 @@ def verify_image(
     if storage_init is None:
         mount_report = record_full_layout(image)
     else:
-        from compact_rg28xx_image import read_cpio, validate_gpt_pair, HEAD, TAIL
+        from compact_rg28xx_image import read_cpio, validate_gpt_pair, HEAD, TAIL, MIN_CARD_BYTES
         validate_gpt_pair(image)
         entries = {n: d for n, _, d, _ in read_cpio(gzip.decompress(boot.ramdisk))}
         if entries.get('init') != storage_init.read_bytes() or not entries.get('init.rg28xx-next'):
@@ -225,9 +225,12 @@ def verify_image(
             'userdata_filesystem_bytes': filesystem_bytes,
             'userdata_partition_bytes': partitions_layout[-1]['bytes'],
             'compacted_userdata': True, 'startup_layout': 'rg28xx-pre-handoff-restore-v1',
-            'minimum_card_bytes': EXPECTED_RAW_BYTES,
+            'minimum_card_bytes': MIN_CARD_BYTES,
             'storage_init_sha256': hashlib.sha256(storage_init.read_bytes()).hexdigest(),
         }
+        from verify_storage_runtime import verify_storage_runtime
+        mount_report['storage_runtime_checks'] = verify_storage_runtime(
+            image, partitions['rootfs'], partitions['appfs'], native_head, native_tail)
     mount_report.update(
         {
             "status": "PASS",

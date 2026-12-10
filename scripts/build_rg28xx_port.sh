@@ -159,6 +159,14 @@ for tool in python3 gzip losetup mount umount e2fsck resize2fs sha256sum cp find
         exit 2
     }
 done
+if [ -n "$STORAGE_INIT" ]; then
+    for tool in qemu-aarch64 readelf; do
+        command -v "$tool" >/dev/null || {
+            echo "ERROR: compact verification requires $tool (install qemu-user and binutils)" >&2
+            exit 2
+        }
+    done
+fi
 
 WORK="$(mktemp -d -t rg28xx-port.XXXXXXXX)"
 RAW="$WORK/rg28xx-port.img"

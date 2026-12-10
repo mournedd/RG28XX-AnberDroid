@@ -16,7 +16,7 @@ hardware-test image, not a usable-display or working-root claim. Use a spare car
 
 The storage/audit branch adds a 512 MiB userdata seed with an early GPT restore
 before native handoff. It produces a roughly 4.05 GB raw image and still requires
-a 16 GB or larger card. See [storage design and port audit](STORAGE_AND_PORT_AUDIT.md)
+a 32 GB or larger card. See [storage design and port audit](STORAGE_AND_PORT_AUDIT.md)
 for implementation, verified fixes and hardware acceptance requirements. Actions
 can build either layout; publishing a prerelease is now an explicit option.
 
@@ -147,7 +147,7 @@ repository hardware invariants. The same checks run in GitHub Actions.
 ## Flash and first boot
 
 1. Verify the generated SHA-256 file.
-2. Flash the `.img.gz` to a spare 16 GB or larger microSD with balenaEtcher,
+2. Flash the `.img.gz` to a spare 32 GB or larger microSD with balenaEtcher,
    Rufus, Raspberry Pi Imager, or `dd`/`gzip` on Linux.
 3. Confirm the artifact is alpha.6 or newer; alpha.4 reaches Android but has a
    corrupted and incorrectly rotated display.
