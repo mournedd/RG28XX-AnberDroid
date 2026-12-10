@@ -43,12 +43,12 @@
  
  	int blank[3];
 @@ -897,6 +900,9 @@
++	g_fbi.vsync_latest_timestamp[sel] = now;
++	g_fbi.vsync_latest_cur_line[sel] = cur_line;
++	g_fbi.vsync_latest_valid[sel] = true;
  	if (!full) {
  		g_fbi.vsync_timestamp[sel][tail] = now;
  		g_fbi.vsync_cur_line[sel][tail] = cur_line;
-+		g_fbi.vsync_latest_timestamp[sel] = now;
-+		g_fbi.vsync_latest_cur_line[sel] = cur_line;
-+		g_fbi.vsync_latest_valid[sel] = true;
  		g_fbi.vsync_timestamp_tail[sel] = next;
  	}
  	spin_unlock_irqrestore(&g_fbi.slock[sel], flags);
@@ -134,7 +134,7 @@
  		if (ubuffer[0] >= num_screens) {
  			__wrn
  			    ("para err, cmd = 0x%x,screen id = %d\n",
-@@ -3284,6 +3286,26 @@
+@@ -3284,6 +3286,27 @@
  		{
  			ret =
  			    bsp_disp_vsync_event_enable(ubuffer[0], ubuffer[1]);
@@ -148,6 +148,7 @@
 +			 */
 +			struct disp_vsync_timestame ts;
 +
++			memset(&ts, 0, sizeof(ts));
 +			for (ts.disp = 0; ts.disp < DISP_SCREEN_NUM; ts.disp++) {
 +				ret = bsp_disp_get_vsync_timestamp(ts.disp,
 +								   &ts.timestamp);

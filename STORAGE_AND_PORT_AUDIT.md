@@ -47,6 +47,8 @@ behaviour still require device testing; sector-atomic writes are not assumed.
 | --- | --- |
 | Build required a missing Android `dumpe2fs` | Use the shipped `tune2fs -l`; reject failed superblock reads. |
 | Grower silently rejected 16 GB cards | Enforce its supported 30 GB–2 TiB range before compact GPT restoration; require 32 GB or larger cards. |
+| Vsync ioctl copied uninitialized struct padding to userspace | Clear the entire result before filling and copying it. |
+| Vsync snapshot froze when the legacy event queue was full | Update the latest IRQ snapshot under the existing lock independently of queue capacity. |
 | Small GPT rejected before Android | Restore the exact native GPT before the existing init/validator runs. |
 | A full small filesystem incorrectly counted as expansion complete | Completion requires filesystem, partition and card geometry to agree. |
 | Already-grown GPT with small ext4 could exit on probe success | Resume filesystem growth independently of GPT growth. |
@@ -92,6 +94,10 @@ the partition and checks grower plans at 30 GB, 32 GB and 64 GB, plus rejection 
 16 GB. These checks passed locally against the pinned V43 input and its 496 MiB
 seed. QEMU does not emulate MMC partition refresh, PID 1 or physical power loss.
 Local compact builds require `qemu-user` and `binutils` as well as image tools.
+The actual Android `resize2fs` also grew the 496 MiB seed to 6,955,264 blocks
+(4096-byte blocks) in a disposable regular-file fixture; Android `e2fsck -fn`
+passed before and after. The actual grower expanded a sparse 32 GiB GPT fixture,
+then reported `grow_gpt=0 grow_fs=1`. These are userspace tests, not card tests.
 
 ## DTS/DTB compatibility
 

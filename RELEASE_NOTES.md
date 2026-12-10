@@ -2,11 +2,14 @@
 
 This revision adds a 512 MiB userdata seed and restores the original GPT before
 native startup validation, then expands storage before mounting `/data`. Raw
-image size is approximately 4.05 GB; a 32 GB or larger card is still required.
+image size is approximately 4.05 GB; a 32 GB or larger card is required.
+The inherited grower's 30 GB minimum rules out the previously suggested 16 GB
+cards for automatic expansion.
 
 It also fixes storage completion/retry logic, removes the incompatible Android
 12 KeyMint service, corrects overlay ownership and verification, and improves
-launcher command handling, root detection and app refresh. See
+launcher command handling, root detection and app refresh. It clears vsync ioctl
+padding and keeps the latest timestamp current when the legacy queue is full. See
 [the audit](STORAGE_AND_PORT_AUDIT.md) for exact changes and evidence.
 
 Hardware validation and the separate Magisk/sepolicy issue remain outstanding.

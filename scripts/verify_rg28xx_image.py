@@ -231,6 +231,8 @@ def verify_image(
         from verify_storage_runtime import verify_storage_runtime
         mount_report['storage_runtime_checks'] = verify_storage_runtime(
             image, partitions['rootfs'], partitions['appfs'], native_head, native_tail)
+        if mount_report['storage_runtime_checks']['android_tune2fs_filesystem_bytes'] != filesystem_bytes:
+            raise PortError('Android and host filesystem geometry checks disagree')
     mount_report.update(
         {
             "status": "PASS",
