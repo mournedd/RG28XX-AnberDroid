@@ -2,6 +2,24 @@
 
 _Last updated: 2026-12-07 — alpha.6 final-image verifier and artifact-report corrections_
 
+## 2026-12-11 Actions image verification correction
+
+Reviewed `78e36ca2fac783cf4c48048b0551763fcaddd8c5` and failed run
+[48631275612](https://github.com/mournedd/RG28XX-AnberDroid/actions/runs/48631275612).
+The source, launcher, kernel, DTB and static-init jobs passed. Image assembly
+reached final verification and rejected `/usr/keylayout/ANBERNIC-keys.kl`: UID/GID
+1001:1001 and missing `security.selinux`. The two metadata walks were restricted
+to `vendor/etc`, excluding all three files in `vendor/usr/keylayout` despite
+listing their filenames in the selection predicates.
+
+The builder now normalizes every file and directory supplied by the overlay,
+including keylayouts, using a shared shell helper. Configs remain 0644 with
+`u:object_r:vendor_configs_file:s0`; scripts remain 0755 with
+`u:object_r:vendor_file:s0`; all are owned by root. The strict finished-image
+verifier is unchanged. Regression tests execute the production metadata walk
+against the real overlay, verify every ownership/label operation and file mode,
+preserve file contents, and reject missing/symlinked destinations.
+
 ## 2026-12-10 storage and reliability work
 
 The `codex/compact-userdata-and-port-fixes` branch implements pre-handoff GPT

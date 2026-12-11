@@ -13,7 +13,8 @@ DTB copies, and the matching Mali module must be supplied by the source build.
 The output includes an experimental Magisk patch with the supplied official APK.
 Working root requires a successful device-side Magisk boot and `su` test. It preserves
 a 512 MiB userdata seed when --storage-init is supplied. Its early wrapper restores
-the V43 GPT before native startup; cards must still hold the original 12.1 GB layout.
+the V43 GPT before native startup. Automatic expansion requires at least
+30,000,000,000 bytes of card capacity; use a 32 GB or larger card.
 EOF
 }
 
@@ -341,13 +342,10 @@ do
 done
 
 cp -a "$REPO_ROOT/devices/rg28xx/vendor/." "$VENDOR_ROOT/"
-# cp -a preserves checkout UID/GID on directories too (1001 in Actions).
-# Only normalize directories supplied by our overlay and their vendor root.
-while IFS= read -r -d '' directory; do
-    relative=${directory#"$REPO_ROOT/devices/rg28xx/vendor"}
-    chown 0:0 "$VENDOR_ROOT$relative"
-    chmod 0755 "$VENDOR_ROOT$relative"
-done < <(find "$REPO_ROOT/devices/rg28xx/vendor" -type d -print0)
+# Normalize every supplied path, including /usr/keylayout. cp -a retains the
+# checkout's UID/GID, and files outside /etc need SELinux labels too.
+source "$SCRIPT_DIR/vendor_overlay_metadata.sh"
+set_vendor_overlay_metadata "$REPO_ROOT/devices/rg28xx/vendor" "$VENDOR_ROOT"
 mkdir -p "$VENDOR_ROOT/lib/modules"
 cp "$MALI_MODULE" "$VENDOR_ROOT/lib/modules/mali_kbase.ko"
 chown 0:0 "$VENDOR_ROOT/lib/modules/mali_kbase.ko"

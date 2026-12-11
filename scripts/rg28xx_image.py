@@ -1209,6 +1209,7 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
         repo_root / "kernel/patches/0006-sunxi-ion-cma-failure.patch",
         repo_root / "scripts/verify_rg28xx_image.py",
         repo_root / "scripts/validate_verification_report.py",
+        repo_root / "scripts/vendor_overlay_metadata.sh",
         repo_root / "devices/rg28xx/vendor/etc/dispconfigs/homlet-default.json",
     ]
     missing = [str(path.relative_to(repo_root)) for path in required if not path.is_file()]
