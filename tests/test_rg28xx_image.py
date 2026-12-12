@@ -731,6 +731,179 @@ class HardwareFixTests(unittest.TestCase):
             self.assertNotIn("GROWER_CALLED", result.stderr)
 
 
+class CompactLayoutTests(unittest.TestCase):
+    """Option 3: patch the native handoff userdata minimum for compact GPTs."""
+
+    def make_init(self, threshold_word: int | None = None) -> bytes:
+        words = [
+            port.NATIVE_INIT_MOVN_WORD if word is None else word
+            for word in port.NATIVE_INIT_MIN_USERDATA_ANCHOR
+        ]
+        if threshold_word is not None:
+            words[port.NATIVE_INIT_MIN_USERDATA_ANCHOR.index(None)] = threshold_word
+        return b"\0" * 64 + struct.pack(f"<{len(words)}I", *words) + b"\0" * 37
+
+    def test_patch_native_init_changes_only_the_threshold_word(self) -> None:
+        original = self.make_init()
+        patched, report = port.patch_native_init(original, 2048 * 1024 * 1024)
+        self.assertEqual(len(patched), len(original))
+        word_offset = 64 + port.NATIVE_INIT_MIN_USERDATA_ANCHOR.index(None) * 4
+        self.assertEqual(report["native_init_threshold_word_offset"], word_offset)
+        self.assertEqual(report["native_init_threshold_old"], 0xFFFFFF)
+        self.assertEqual(report["native_init_threshold_new"], 4194303)
+        changed = [i for i, (a, b) in enumerate(zip(original, patched)) if a != b]
+        self.assertTrue(changed)
+        self.assertTrue(all(word_offset <= i < word_offset + 4 for i in changed))
+        new_word = struct.unpack_from("<I", patched, word_offset)[0]
+        self.assertEqual(port._decode_movn_threshold(new_word), 4194303)
+
+    def test_patch_native_init_threshold_encoding_range(self) -> None:
+        for mib, threshold in ((512, 0xFFFFF), (2048, 0x3FFFFF), (8192, 0xFFFFFF)):
+            _, report = port.patch_native_init(self.make_init(), mib * 1024 * 1024)
+            self.assertEqual(report["native_init_threshold_new"], threshold)
+
+    def test_patch_native_init_refuses_missing_anchor(self) -> None:
+        with self.assertRaises(port.PortError):
+            port.patch_native_init(b"\0" * 4096, 2048 * 1024 * 1024)
+
+    def test_patch_native_init_refuses_duplicate_anchor(self) -> None:
+        anchor = self.make_init()[64 : 64 + 13 * 4]
+        doubled = b"\0" * 64 + anchor + b"\0" * 64 + anchor + b"\0" * 16
+        with self.assertRaises(port.PortError):
+            port.patch_native_init(doubled, 2048 * 1024 * 1024)
+
+    def test_patch_native_init_refuses_already_patched(self) -> None:
+        patched, _ = port.patch_native_init(self.make_init(), 2048 * 1024 * 1024)
+        with self.assertRaises(port.PortError):
+            port.patch_native_init(patched, 1024 * 1024 * 1024)
+
+    def test_patch_native_init_refuses_unencodable_sizes(self) -> None:
+        with self.assertRaises(port.PortError):
+            port.patch_native_init(self.make_init(), 1000 * 1024 * 1024)
+        with self.assertRaises(port.PortError):
+            port.patch_native_init(self.make_init(), 256 * 1024 * 1024)
+        with self.assertRaises(port.PortError):
+            port.patch_native_init(self.make_init(), 2048 * 1024 * 1024 + 512)
+
+    def test_newc_round_trip_preserves_entries(self) -> None:
+        entries = [
+            {
+                "name": "init", "ino": 1, "mode": 0o100755, "uid": 0, "gid": 0,
+                "nlink": 1, "mtime": 0, "devmajor": 0, "devminor": 0,
+                "rdevmajor": 0, "rdevminor": 0, "check": 0,
+                "body": b"native-handoff" * 10,
+            },
+            {
+                "name": "dev/console", "ino": 2, "mode": 0o20600, "uid": 0,
+                "gid": 0, "nlink": 1, "mtime": 0, "devmajor": 0, "devminor": 0,
+                "rdevmajor": 5, "rdevminor": 1, "check": 0, "body": b"",
+            },
+            {
+                "name": "TRAILER!!!", "ino": 0, "mode": 0, "uid": 0, "gid": 0,
+                "nlink": 1, "mtime": 0, "devmajor": 0, "devminor": 0,
+                "rdevmajor": 0, "rdevminor": 0, "check": 0, "body": b"",
+            },
+        ]
+        archive = port.build_newc(entries)
+        self.assertEqual(port.parse_newc(archive), entries)
+        self.assertEqual(port.build_newc(port.parse_newc(archive)), archive)
+
+    def make_compact_boot_fixture(self) -> tuple[bytes, bytes]:
+        init = self.make_init()
+        entries = [
+            {
+                "name": "init", "ino": 1, "mode": 0o100755, "uid": 0, "gid": 0,
+                "nlink": 1, "mtime": 0, "devmajor": 0, "devminor": 0,
+                "rdevmajor": 0, "rdevminor": 0, "check": 0, "body": init,
+            },
+            {
+                "name": "TRAILER!!!", "ino": 0, "mode": 0, "uid": 0, "gid": 0,
+                "nlink": 1, "mtime": 0, "devmajor": 0, "devminor": 0,
+                "rdevmajor": 0, "rdevminor": 0, "check": 0, "body": b"",
+            },
+        ]
+        ramdisk = gzip.compress(port.build_newc(entries), compresslevel=9, mtime=0)
+        ramdisk += bytes(4096 - len(ramdisk))
+        page = 2048
+        kernel = b"synthetic-kernel"
+        dtb = b"synthetic-dtb"
+        header = bytearray(page)
+        header[:8] = b"ANDROID!"
+        struct.pack_into("<I", header, 8, len(kernel))
+        struct.pack_into("<I", header, 16, len(ramdisk))
+        struct.pack_into("<I", header, 36, page)
+        struct.pack_into("<I", header, 40, 2)
+        struct.pack_into("<I", header, 1648, len(dtb))
+        image = bytes(header) + b"".join(
+            padded(item, page) for item in (kernel, ramdisk, dtb)
+        )
+        return image, init
+
+    def test_patch_compact_boot_repacks_ramdisk(self) -> None:
+        image, init = self.make_compact_boot_fixture()
+        patched, report = port.patch_compact_boot(image, 2048 * 1024 * 1024)
+        boot = port.BootImage(patched)
+        original = port.BootImage(image)
+        self.assertEqual(boot.kernel, original.kernel)
+        self.assertEqual(boot.dtb, original.dtb)
+        self.assertEqual(len(boot.ramdisk), len(original.ramdisk))
+        self.assertEqual(report["native_init_min_userdata_bytes"], 2048 * 1024 * 1024)
+        decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        entries = port.parse_newc(decompressor.decompress(boot.ramdisk))
+        new_init = entries[0]["body"]
+        self.assertEqual(len(new_init), len(init))
+        expected, _ = port.patch_native_init(init, 2048 * 1024 * 1024)
+        self.assertEqual(new_init, expected)
+
+    def test_patch_compact_boot_refuses_ramdisk_without_anchor(self) -> None:
+        image, _ = self.make_compact_boot_fixture()
+        boot = port.BootImage(image)
+        entries = port.parse_newc(
+            zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(boot.ramdisk)
+        )
+        entries[0]["body"] = b"\0" * 512
+        boot.ramdisk = gzip.compress(port.build_newc(entries), mtime=0)
+        with self.assertRaises(port.PortError):
+            port.patch_compact_boot(boot.build(), 2048 * 1024 * 1024)
+
+    def test_record_compact_layout_after_compaction(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            image_path = Path(directory) / "compact.img"
+            LayoutAndPatchTests().write_gpt(image_path)
+            superblock = bytearray(1024)
+            struct.pack_into("<I", superblock, 0x04, (496 * 1024 * 1024) // 4096)
+            struct.pack_into("<I", superblock, 0x18, 2)
+            superblock[0x38:0x3A] = b"\x53\xef"
+            with image_path.open("r+b") as image:
+                image.seek(port.EXPECTED_PARTITIONS[-1][1] + 1024)
+                image.write(superblock)
+            port.compact_userdata(image_path, 512 * 1024 * 1024)
+            result = port.record_compact_layout(image_path)
+            self.assertTrue(result["compacted_userdata"])
+            self.assertEqual(
+                result["startup_layout"], "andr36oid-v43-native-compact-patched"
+            )
+            self.assertEqual(result["raw_image_bytes"], 4_047_504_896)
+            self.assertEqual(
+                result["backup_gpt_lba"], 4_047_504_896 // port.SECTOR_SIZE - 1
+            )
+            with self.assertRaises(port.PortError):
+                port.record_full_layout(image_path)
+
+    def test_builder_and_workflow_expose_compact_option(self) -> None:
+        builder = (REPO_ROOT / "scripts/build_rg28xx_port.sh").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("--compact-userdata-mib", builder)
+        self.assertIn("patch-compact-boot", builder)
+        self.assertIn("--allow-compact-userdata", builder)
+        workflow = (REPO_ROOT / ".github/workflows/build-rg28xx-image.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("compact_userdata_mib", workflow)
+        self.assertIn("12101615616", workflow)
+
+
 if __name__ == "__main__":
     unittest.main()
 
