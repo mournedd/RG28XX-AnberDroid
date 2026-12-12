@@ -1188,16 +1188,14 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
         repo_root / "launcher/app/src/main/AndroidManifest.xml",
         repo_root / "launcher/app/src/main/java/dev/mournedd/rg28xx/home/ConsoleHomeView.java",
         repo_root / "assets/boot/rg28xx-anberdroid-bootlogo.bmp",
-        repo_root / "devices/rg28xx/vendor/bin/rg28xx-usb-network.sh",
-        repo_root / "devices/rg28xx/vendor/bin/rg28xx-recovery.sh",
         repo_root / "devices/rg28xx/vendor/bin/rg28xx-performance.sh",
         repo_root / "devices/rg28xx/vendor/bin/rg28xx-offline-profile.sh",
         repo_root / "devices/rg28xx/vendor/bin/rg28xx-fstrim.sh",
         repo_root / "scripts/build_rg28xx_kernel.sh",
-        repo_root / "scripts/patch_magisk_boot.sh",
+        repo_root / "scripts/apply_keymint_fix.py",
         repo_root / "kernel/panel/rg28xx_panel.c",
         repo_root / "kernel/patches/0001-rg28xx-panel.patch",
-        repo_root / "kernel/patches/0002-rg28xx-stock-panel-timing.patch",
+        repo_root / "kernel/patches/0007-allwinner-vsync-queue-consume.patch",
         repo_root / "kernel/patches/0003-allwinner-vsync-timestamp-compat.patch",
         repo_root / "kernel/patches/0004-rg28xx-legacy-audio-bindings.patch",
         repo_root / "kernel/patches/0005-rg28xx-legacy-audio-drivers.patch",
@@ -1260,8 +1258,6 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
         "0cd0547ea405b84b5b60fbc92978ac1bc2b68055",
         "sun50iw9p1smp_h700_android_defconfig",
         "0f40677ff8a4440af8e105b2be433b1aec0e04258cbc0c53c4f05f7c458698dd",
-        "Magisk-v31.1.apk",
-        "89cefac0a318afa39fb3880c45c87b036c05bc1ebf02a7a715b7f8d7c26ac6e7",
         "--kernel-image",
         "--kernel-dtb",
         "--mali-module",
@@ -1269,8 +1265,11 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
     missing_workflow = [marker for marker in workflow_markers if marker not in workflow]
     if missing_workflow:
         raise PortError(
-            f"GitHub image build is missing source/root pins: {', '.join(missing_workflow)}"
+            f"GitHub image build is missing source pins: {', '.join(missing_workflow)}"
         )
+    if "magisk" in workflow.lower():
+        raise PortError("alpha.7 removed Magisk; the image workflow must not reference it")
+
     credits = required[5].read_text(encoding="utf-8")
     credit_markers = (
         "Andr36oid",
@@ -1290,21 +1289,15 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
     launcher_source = required[7].read_text(encoding="utf-8")
     if "android.intent.category.HOME" not in launcher_manifest:
         raise PortError("RG28XX Home does not declare the Android HOME category")
-    for marker in ("USB NETWORK", "RECOVERY CENTER", "KEYCODE_DPAD_CENTER"):
+    for marker in ("EXPORT DIAGNOSTICS", "RECOVERY CENTER", "KEYCODE_DPAD_CENTER"):
         if marker not in launcher_source:
             raise PortError(f"RG28XX Home is missing controller feature: {marker}")
+    for forbidden in ("runRoot", "topjohnwu", "MAGISK", "ROOT"):
+        if forbidden in launcher_source:
+            raise PortError(f"RG28XX Home still contains removed root UI: {forbidden}")
     validate_bmp(required[8], 640, 480, 32)
 
-    usb_script = required[9].read_text(encoding="utf-8")
-    recovery_script = required[10].read_text(encoding="utf-8")
-    if "rndis,adb" not in usb_script or "persist.sys.usb.config" not in usb_script:
-        raise PortError("RG28XX USB networking script is incomplete")
-    if any(marker not in recovery_script for marker in ("diagnostics", "fallback-home", "reset-usb")):
-        raise PortError("RG28XX recovery script is incomplete")
-    if "boost" not in recovery_script:
-        raise PortError("RG28XX recovery script is missing guarded game boost")
-
-    performance = required[11].read_text(encoding="utf-8")
+    performance = required[9].read_text(encoding="utf-8")
     performance_markers = (
         "write_if()",
         "comp_algorithm",
@@ -1313,23 +1306,22 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
         "scaling_available_governors",
         "/sys/class/devfreq/",
         "/sys/class/thermal/thermal_zone*",
-        "rg28xx-game-boost",
-        "75000",
     )
     missing_performance = [marker for marker in performance_markers if marker not in performance]
     if missing_performance:
         raise PortError(
             f"RG28XX guarded performance profile is incomplete: {', '.join(missing_performance)}"
         )
-    forbidden_performance = ("touchboost", "trip_point", "cooling_device", "voltage")
+    forbidden_performance = ("touchboost", "trip_point", "cooling_device", "voltage",
+                             "rg28xx-game-boost", "set_boost_mode")
     found = [marker for marker in forbidden_performance if marker in performance.lower()]
     if found:
         raise PortError(f"RG28XX performance profile contains unsafe or irrelevant tuning: {', '.join(found)}")
 
-    offline = required[12].read_text(encoding="utf-8")
+    offline = required[10].read_text(encoding="utf-8")
     if any(marker not in offline for marker in ("window_animation_scale", "deviceidle disable", "logcat -G 256K")):
         raise PortError("RG28XX offline Android profile is incomplete")
-    trim = required[13].read_text(encoding="utf-8")
+    trim = required[11].read_text(encoding="utf-8")
     if "604800" not in trim or "for mountpoint in /data /cache" not in trim:
         raise PortError("RG28XX periodic fstrim guard is incomplete")
     return {"status": "PASS", "target": "Anbernic RG28XX", "files_checked": len(required)}
@@ -1445,22 +1437,7 @@ def command_finalize_manifest(args) -> dict[str, object]:
                 "stock_boot_image": boot_image.name,
                 "stock_boot_bytes": boot_image.stat().st_size,
                 "stock_boot_sha256": sha256_file(boot_image),
-                "magisk_patchable_boot": True,
-            }
-        )
-    magisk_boot = getattr(args, "magisk_boot", None)
-    magisk_apk = getattr(args, "magisk_apk", None)
-    magisk_version = getattr(args, "magisk_version", None)
-    if magisk_boot is not None and magisk_apk is not None and magisk_version:
-        data.update(
-            {
-                "root": "experimental-magisk-patch-unverified",
-                "magisk_version": magisk_version,
-                "magisk_apk_sha256": sha256_file(magisk_apk),
-                "magisk_boot_image": magisk_boot.name,
-                "magisk_boot_bytes": magisk_boot.stat().st_size,
-                "magisk_boot_sha256": sha256_file(magisk_boot),
-                "su_verified": False,
+                "root": "none-stock-boot",
             }
         )
     args.manifest.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
@@ -1509,14 +1486,14 @@ def build_parser() -> argparse.ArgumentParser:
     prepare_parser.set_defaults(handler=command_prepare)
 
     extract_boot_parser = subparsers.add_parser(
-        "extract-boot", help="extract the validated Android boot partition for Magisk patching"
+        "extract-boot", help="extract the validated Android boot partition"
     )
     extract_boot_parser.add_argument("image", type=Path)
     extract_boot_parser.add_argument("output", type=Path)
     extract_boot_parser.set_defaults(handler=command_extract_boot)
 
     replace_boot_parser = subparsers.add_parser(
-        "replace-boot", help="safely install a Magisk-patched or stock boot image into a raw image"
+        "replace-boot", help="safely install a replacement boot image into a raw image"
     )
     replace_boot_parser.add_argument("image", type=Path)
     replace_boot_parser.add_argument("boot_image", type=Path)
@@ -1546,9 +1523,6 @@ def build_parser() -> argparse.ArgumentParser:
     manifest_parser.add_argument("--output-image", required=True, type=Path)
     manifest_parser.add_argument("--manifest", required=True, type=Path)
     manifest_parser.add_argument("--boot-image", type=Path)
-    manifest_parser.add_argument("--magisk-boot", type=Path)
-    manifest_parser.add_argument("--magisk-apk", type=Path)
-    manifest_parser.add_argument("--magisk-version")
     manifest_parser.set_defaults(handler=command_finalize_manifest)
 
     inflate_parser = subparsers.add_parser("inflate-sparse", help="decompress an image while preserving zero holes")
@@ -1585,3 +1559,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
