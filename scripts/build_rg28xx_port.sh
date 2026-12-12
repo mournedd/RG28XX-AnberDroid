@@ -357,6 +357,19 @@ python3 "$SCRIPT_DIR/apply_keymint_fix.py" "$VENDOR_ROOT" >/dev/null
 # nonexistent path in the staged libbootanimation.so. See
 # scripts/apply_bootlog_fix.py and ALPHA11.md.
 python3 "$SCRIPT_DIR/apply_bootlog_fix.py" "$SYSTEM_ROOT" >/dev/null
+# Alpha.12: undeclare the org.lineageos.profiles feature so the
+# donor's LineageSystemServer skips ProfileManagerService via its
+# own feature gate. The service dereferences the (nonexistent)
+# Wi-Fi manager at boot phase 550 and crash-loops system_server,
+# which is why no build ever reached the launcher. See
+# scripts/apply_profiles_fix.py and ALPHA12.md.
+python3 "$SCRIPT_DIR/apply_profiles_fix.py" "$SYSTEM_ROOT" >/dev/null
+# Alpha.12: install the boot animation re-authored at the panel's
+# real 640x480 landscape geometry; the donor's is 720x480 and is
+# cropped at the right edge on this panel. See
+# scripts/apply_bootanimation_fix.py and ALPHA12.md.
+python3 "$SCRIPT_DIR/apply_bootanimation_fix.py" "$SYSTEM_ROOT" \
+    "$REPO_ROOT/assets/boot/rg28xx-bootanimation.zip" >/dev/null
 
 chown 0:0 "$VENDOR_ROOT/build.prop"
 chmod 0644 "$VENDOR_ROOT/build.prop"

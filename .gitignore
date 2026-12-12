@@ -10,6 +10,9 @@ RG28XX-*.manifest.json
 *.bin
 *.apk
 *.zip
+# ...except the re-authored 640x480 boot animation asset the port
+# build installs (alpha.12, see ALPHA12.md).
+!assets/boot/rg28xx-bootanimation.zip
 __pycache__/
 *.pyc
 launcher/.gradle/

@@ -16,7 +16,7 @@ DTS_SOURCE="$(realpath "$3")"
 OUTPUT_DIR="$(realpath -m "$4")"
 EXPECTED_COMMIT=0cd0547ea405b84b5b60fbc92978ac1bc2b68055
 EXPECTED_DTS_SOURCE_SHA256=0f40677ff8a4440af8e105b2be433b1aec0e04258cbc0c53c4f05f7c458698dd
-EXPECTED_DTS_SHA256=d0f5fb86305677027a14eba9a1eaa2487686d8e374e32edf19b223fed9c3f6a9
+EXPECTED_DTS_SHA256=b8d6ebd8e769dcd549185ae1dd9df7f6b282f20443896cb2dc2177d151d0bd93
 
 [ -d "$KERNEL_SOURCE/.git" ] || { echo "ERROR: kernel source is not a Git checkout" >&2; exit 2; }
 [ -x "${TOOLCHAIN_PREFIX}gcc" ] || { echo "ERROR: cross compiler not found: ${TOOLCHAIN_PREFIX}gcc" >&2; exit 2; }
@@ -95,23 +95,34 @@ patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0012-rg28xx
 # the request math is honest (48 x 6 x 1 = 288, an exact PLL table
 # rate), the real pixel clock stays 48 MHz, and the doubled line
 # total restores the designed refresh: 48 MHz / (1172 x 686) =
-# 59.7 Hz. Pass signature: the lcd_clk_config mismatch warning
-# DISAPPEARS. Patch 0013 adds an unconditional DE_WRN self-report in
-# lcd_clk_config so the next hardware log proves the real rates.
-# Option C (clk_tbl tcon_div 6->12 for a true 24 MHz pixel clock)
-# is prepared as patch 0018 but deliberately NOT applied; see
-# ALPHA11.md for the full trace and the A-vs-C decision.
+# Alpha.12 supersedes the Option A choice (see ALPHA12.md): run
+# #34 proved Option A landed exactly as designed (refresh 59.7 Hz,
+# the lcd_clk_config mismatch warning gone, self-report
+# dclk(48000000) == target(48000000)) but the picture was STILL
+# wavy/blurry -- the remaining suspect is the 48 MHz pixel clock
+# itself, twice the ~24 MHz class this ST7701 panel is designed
+# for. Alpha.12 therefore activates the prepared Option C: patch
+# 0018 changes the clk_tbl HV row's tcon_div 6 -> 12, the TCON0
+# DCLK hardware divider the BSP really programs (disp_al_tcon.c
+# -> tcon0_set_dclk_div), giving a true 24 MHz pixel clock at the
+# stock totals (24 x 12 x 1 = 288, still an exact PLL rate), and
+# the alpha.11 DTS timing patch is no longer applied, so the DTS
+# keeps the stock lcd_dclk_freq=24 / lcd_ht=586. The 0013
+# self-report now proves it from the log: expect
+# tcon_clk(288000000) / tcon_div(12) = dclk(24000000),
+# target(24000000).
 patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0013-rg28xx-alpha11-dclk-self-report.patch"
 patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0016-rg28xx-alpha11-revert-lcd-div.patch"
+patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0018-rg28xx-alpha11-option-c-fallback-tcon-div.patch"
 # Alpha.7: patch 0002 (lcd_hbp 66 / lcd_ht 606 / lcd_frm 1) is intentionally
 # NOT applied. Those values are not the stock RG28XX timings: the pinned
 # Knulli/stock DTS ships lcd_hbp=56, lcd_ht=586, lcd_frm=0 (24 MHz dclk,
 # 480x640, ~59.7 Hz), and the alpha.6 hardware log's 17.33 ms vsync period
 # (57.7 Hz) proves the patched 606 total is what produced the unstable,
-# partially-scanned-out panel. The stock values are asserted below,
-# with one deliberate alpha.11 exception: patch 0017 changes only
-# lcd_dclk_freq/lcd_ht (Option A, see ALPHA11.md); hbp/frm and all
-# other fields remain exactly stock.
+# partially-scanned-out panel. The stock values are asserted below
+# (alpha.11's Option A exception via the DTS timing patch was
+# reverted by alpha.12's Option C; hbp/frm and all other fields
+# remain exactly stock).
 patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0004-rg28xx-legacy-audio-bindings.patch"
 # Alpha.9: patch 0010 fixes three DTS defects proven on hardware by the
 # alpha.7/compact test (see ALPHA9.md): the gpio (acin) power-supply node
@@ -145,7 +156,7 @@ patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0011-rg28xx-alpha10-a
 # (AXP2202_COMM_STAT0). Alpha.11 restores that configuration and
 # hardens the vendored axp2202_usb_power.c so a vbus-det GPIO
 # failure can never unregister the USB supply again. The patched-DTS
-# hash above covers 0004 + 0010 + 0011 + 0014 + 0015 + 0017. See ALPHA11.md.
+# hash above covers 0004 + 0010 + 0011 + 0014 + 0015 (alpha.12: no 0017; see ALPHA12.md).
 patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0014-rg28xx-alpha11-gpio-power-off.patch"
 # Alpha.11: patch 0015 fixes the same six-cell disease in the codec
 # node: gpio-spk (the speaker-amp enable) carried only three argument
@@ -154,15 +165,15 @@ patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0014-rg28xx-alpha11-g
 # fell back to gpio-spk:0 -- the speaker amp could never be enabled
 # even though the card registered. 0015 pads it to the full six-cell
 # form, the last short GPIO specifier in the tree. The patched-DTS
-# hash above covers 0004 + 0010 + 0011 + 0014 + 0015 + 0017. See ALPHA11.md.
+# hash above covers 0004 + 0010 + 0011 + 0014 + 0015 (alpha.12: no 0017; see ALPHA12.md).
 patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0015-rg28xx-alpha11-codec-gpio-spk-cells.patch"
-# Alpha.11: patch 0017 is the DTS half of the Option A display fix
-# (see the note at patch 0013/0016 above): lcd_dclk_freq 24 -> 48
-# and lcd_ht 586 -> 1172, all other stock timings untouched, giving
-# 48 MHz / (1172 x 686) = 59.7 Hz at the 48 MHz pixel clock the
-# divider-less tcon_lcd chain actually produces. The patched-DTS
-# hash above covers 0004 + 0010 + 0011 + 0014 + 0015 + 0017.
-patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0017-rg28xx-alpha11-dclk48-timings.patch"
+# Alpha.11: patch 0017 was the DTS half of the Option A display
+# fix (lcd_dclk_freq 24 -> 48 and lcd_ht 586 -> 1172). Alpha.12
+# supersedes Option A with Option C (patch 0018, tcon_div 6->12;
+# see ALPHA12.md), which restores the stock totals, so 0017 is no
+# longer applied and the DTS keeps lcd_dclk_freq=24 / lcd_ht=586.
+# The patched-DTS hash above covers 0004 + 0010 + 0011 + 0014 +
+# 0015 (no 0017).
 printf '%s  %s\n' "$EXPECTED_DTS_SHA256" "$DTS_SOURCE" | sha256sum --check --strict
 
 export ARCH=arm64
@@ -284,16 +295,17 @@ import sys
 
 text = Path(sys.argv[1]).read_text()
 expected = {
-    # Display contract: stock RG28XX panel fields, except the two
-    # alpha.11 Option A values (patch 0017): lcd_dclk_freq=48 and
-    # lcd_ht=1172 give 59.7 Hz at the real 48 MHz pixel clock (see
-    # ALPHA11.md). Every other field stays at the stock value proven
-    # by the Knulli/stock DTS; asserting them all means a silent
-    # timing/polarity drift can no longer pass the build.
+    # Display contract: the stock RG28XX panel fields, in full.
+    # Alpha.12 (Option C, see ALPHA12.md) restored the stock
+    # lcd_dclk_freq=24 / lcd_ht=586 after alpha.11's Option A
+    # detour (48 / 1172): the true 24 MHz pixel clock now comes
+    # from the TCON divider (patch 0018, tcon_div 6->12) instead of
+    # a compensated line total. Asserting every field means a
+    # silent timing/polarity drift can no longer pass the build.
     "lcd_hbp": 0x38,
-    "lcd_ht": 0x494,
+    "lcd_ht": 0x24a,
     "lcd_frm": 0,
-    "lcd_dclk_freq": 0x30,
+    "lcd_dclk_freq": 0x18,
     "lcd_x": 0x1e0,
     "lcd_y": 0x280,
     "lcd_hv_if": 0,

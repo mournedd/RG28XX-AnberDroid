@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
+import zipfile
 import zlib
 
 
@@ -601,14 +602,17 @@ class HardwareFixTests(unittest.TestCase):
         # and the build asserts the stock values in the compiled DTB.
         self.assertFalse((REPO_ROOT / "kernel/patches/0002-rg28xx-stock-panel-timing.patch").exists())
         self.assertIn('"lcd_hbp": 0x38', builder)
-        # Alpha.11 exception: lcd_ht is deliberately 0x494 (1172) --
-        # the Option A lie-and-compensate timing (see ALPHA11.md);
-        # hbp/frm and all other panel fields remain stock.
-        self.assertIn('"lcd_ht": 0x494', builder)
+        # Alpha.11's Option A exception (lcd_ht 0x494) was reverted
+        # by alpha.12's Option C: the stock lcd_ht is asserted again
+        # and the 24 MHz pixel clock comes from the TCON divider
+        # (patch 0018) instead. See ALPHA12.md.
+        self.assertIn('"lcd_ht": 0x24a', builder)
         self.assertIn('"lcd_frm": 0', builder)
         # Patched-DTS hash: stock + 0004 (alpha.7) + 0010 (alpha.9)
-        # + 0011 (alpha.10) + 0014/0015/0017 (alpha.11, ALPHA11.md).
-        self.assertIn("d0f5fb86305677027a14eba9a1eaa2487686d8e374e32edf19b223fed9c3f6a9", builder)
+        # + 0011 (alpha.10) + 0014/0015 (alpha.11). Alpha.12 drops
+        # the alpha.11 DTS timing patch (0017) again -- Option C
+        # restores the stock totals (see ALPHA12.md).
+        self.assertIn("b8d6ebd8e769dcd549185ae1dd9df7f6b282f20443896cb2dc2177d151d0bd93", builder)
         self.assertIn("x-powers,axp2202", builder)
         # Magisk is fully removed from the build path.
         self.assertFalse((REPO_ROOT / "scripts/patch_magisk_boot.sh").exists())
@@ -771,14 +775,19 @@ class HardwareFixTests(unittest.TestCase):
         # lcd_dclk_freq=48 + lcd_ht=1172 for an honest 59.7 Hz, and
         # patch 0013 adds an unconditional DE_WRN self-report in
         # lcd_clk_config. Option C (tcon_div 6->12, a true 24 MHz
-        # pixel clock) is prepared as patch 0018 but NOT applied.
+        # pixel clock) was prepared as patch 0018 but NOT applied.
+        # Alpha.12 supersedes the Option A ship decision: 0018 is
+        # now applied and the DTS timing patch is dropped (stock
+        # totals restored); the alpha.12 assertions live in
+        # test_alpha12_option_c_and_launcher_crash_loop. The
+        # remaining alpha.11 assertions below (self-report, ACIN
+        # revert, codec cells, boot-log overlay, rotation props)
+        # are unaffected.
         builder = (REPO_ROOT / "scripts/build_rg28xx_kernel.sh").read_text()
         self.assertIn("0013-rg28xx-alpha11-dclk-self-report.patch", builder)
         self.assertIn("0016-rg28xx-alpha11-revert-lcd-div.patch", builder)
-        self.assertIn("0017-rg28xx-alpha11-dclk48-timings.patch", builder)
-        self.assertNotIn("0018-rg28xx-alpha11-option-c-fallback-tcon-div.patch", builder)
         self.assertIn(
-            "EXPECTED_DTS_SHA256=d0f5fb86305677027a14eba9a1eaa2487686d8e374e32edf19b223fed9c3f6a9",
+            "EXPECTED_DTS_SHA256=b8d6ebd8e769dcd549185ae1dd9df7f6b282f20443896cb2dc2177d151d0bd93",
             builder,
         )
         self_report = (REPO_ROOT / "kernel/patches/0013-rg28xx-alpha11-dclk-self-report.patch").read_text()
@@ -792,8 +801,9 @@ class HardwareFixTests(unittest.TestCase):
         self.assertIn("+lcd_ht = <0x494>;", timings.replace("\t", ""))
         option_c = (REPO_ROOT / "kernel/patches/0018-rg28xx-alpha11-option-c-fallback-tcon-div.patch").read_text()
         self.assertIn("+{LCD_IF_HV, 12, 1, 1, 0},", option_c.replace("\t", ""))
-        # The compiled-DTB assertions now pin every display field.
-        for marker in ('"lcd_ht": 0x494', '"lcd_dclk_freq": 0x30',
+        # The compiled-DTB assertions now pin every display field
+        # (alpha.12: stock totals restored, see the alpha.12 test).
+        for marker in ('"lcd_ht": 0x24a', '"lcd_dclk_freq": 0x18',
                        '"lcd_hv_if": 0', '"lcd_vt": 0x2ae',
                        '"lcd_hv_sync_polarity": 0', "lcd_hv_smode"):
             self.assertIn(marker, builder)
@@ -848,6 +858,81 @@ class HardwareFixTests(unittest.TestCase):
         doc = (REPO_ROOT / "ALPHA11.md").read_text()
         self.assertIn("tcon_div", doc)
         self.assertIn("PH13", doc)
+        self.assertIn("STARTUP_LAYOUT_VALID=1", doc)
+
+    def test_alpha12_option_c_and_launcher_crash_loop(self) -> None:
+        # Alpha.12 (see ALPHA12.md). Two headline changes:
+        #
+        # (1) The launcher blocker: run #34's logcat root-caused the
+        # system_server crash loop that has existed in every
+        # donor-based build -- LineageOS ProfileManagerService
+        # dereferences the absent Wi-Fi manager at boot phase 550
+        # (ProfileTriggerHelper.getActiveSSID on a null WifiManager)
+        # and SystemServiceManager treats the onBootPhase exception
+        # as fatal. The fix uses LineageSystemServer's own feature
+        # gate: ProfileManagerService.getFeatureDeclaration() is
+        # "org.lineageos.profiles", declared only by
+        # /system/etc/permissions/org.lineageos.profiles.xml, and
+        # apply_profiles_fix.py removes that declaration at staging
+        # time so the service is never started.
+        port_builder = (REPO_ROOT / "scripts/build_rg28xx_port.sh").read_text()
+        self.assertIn("apply_profiles_fix.py", port_builder)
+        profiles_fix = (REPO_ROOT / "scripts/apply_profiles_fix.py").read_text()
+        self.assertIn("org.lineageos.profiles", profiles_fix)
+        self.assertIn("ProfileManagerService", profiles_fix)
+        self.assertIn("etc/permissions/org.lineageos.profiles.xml", profiles_fix)
+        # The final-image verifier must fail any image in which the
+        # feature declaration survives.
+        verifier = (REPO_ROOT / "scripts/verify_rg28xx_image.py").read_text()
+        self.assertIn("org.lineageos.profiles.xml", verifier)
+        self.assertIn("profile_manager_feature_undeclared", verifier)
+        #
+        # (2) Option C activated: run #34 proved Option A's refresh
+        # fix landed (self-report dclk(48000000) == target) yet the
+        # picture stayed wavy/blurry at a 48 MHz pixel clock, so
+        # patch 0018 (clk_tbl HV tcon_div 6->12) is now applied for
+        # a true 24 MHz pixel clock, and the alpha.11 DTS timing
+        # patch is no longer applied (stock totals restored, hence
+        # the new patched-DTS hash).
+        builder = (REPO_ROOT / "scripts/build_rg28xx_kernel.sh").read_text()
+        self.assertIn("0018-rg28xx-alpha11-option-c-fallback-tcon-div.patch", builder)
+        self.assertNotIn("0017-rg28xx-alpha11-dclk48-timings.patch", builder)
+        self.assertIn(
+            "EXPECTED_DTS_SHA256=b8d6ebd8e769dcd549185ae1dd9df7f6b282f20443896cb2dc2177d151d0bd93",
+            builder,
+        )
+        # The boot animation is re-authored at the panel's real
+        # geometry: the donor's 720x480 animation is cropped at the
+        # right edge on the 640x480 landscape surface.
+        self.assertIn("apply_bootanimation_fix.py", port_builder)
+        self.assertIn("rg28xx-bootanimation.zip", port_builder)
+        bootanim_fix = (REPO_ROOT / "scripts/apply_bootanimation_fix.py").read_text()
+        self.assertIn("720 480", bootanim_fix)
+        self.assertIn("640 480", bootanim_fix)
+        asset = REPO_ROOT / "assets/boot/rg28xx-bootanimation.zip"
+        self.assertTrue(asset.is_file())
+        with zipfile.ZipFile(asset) as archive:
+            desc = archive.read("desc.txt").decode().strip().splitlines()[0].strip()
+            frame = archive.read("part0/00000.png")
+        self.assertEqual(desc, "640 480 24")
+        self.assertEqual(struct.unpack_from(">II", frame, 16), (640, 480))
+        self.assertIn("640 480 24", verifier)
+        self.assertIn("bootanimation_geometry", verifier)
+        # The stock battery artwork is installed byte-identical
+        # again: alpha.11's 180-degree rotation (by analogy with
+        # the port's own bootlogo asset) made Anbernic's production
+        # artwork read upside-down in the charger display. The
+        # bootlogo rotation stays -- that asset is ours.
+        image_tool = (REPO_ROOT / "scripts/rg28xx_image.py").read_text()
+        self.assertNotIn("rotate_bmp_180(battery_source)", image_tool)
+        self.assertIn('"battery": battery_source', image_tool)
+        self.assertIn('"battery_rotation_degrees": 0', image_tool)
+        self.assertIn("rotate_bmp_180(bootlogo_source)", image_tool)
+        self.assertIn('"bootlogo_rotation_degrees": 180', image_tool)
+        doc = (REPO_ROOT / "ALPHA12.md").read_text()
+        self.assertIn("ProfileManagerService", doc)
+        self.assertIn("phase 550", doc)
+        self.assertIn("dclk(24000000)", doc)
         self.assertIn("STARTUP_LAYOUT_VALID=1", doc)
 
     def test_keymint_fix_script_disables_donor_service(self) -> None:

@@ -11,10 +11,13 @@ from __future__ import annotations
 import argparse
 import gzip
 import hashlib
+import io
 import json
 from pathlib import Path
 import re
+import struct
 import subprocess
+import zipfile
 
 from rg28xx_image import (
     BOOT_OFFSET,
@@ -196,6 +199,45 @@ def verify_image(
     if any(line.startswith("ro.sf.hwrotation=") for line in properties.splitlines()):
         raise PortError("finished vendor properties still carry inert ro.sf.hwrotation")
 
+    # Alpha.12: the org.lineageos.profiles feature must stay
+    # undeclared in the finished system. If the donor's
+    # org.lineageos.profiles.xml survives, LineageSystemServer
+    # starts ProfileManagerService, which dereferences the absent
+    # Wi-Fi manager at boot phase 550 and crash-loops
+    # system_server -- the launcher is never reached (see
+    # ALPHA12.md).
+    permissions_listing = subprocess.run(
+        ["debugfs", "-R", "ls /system/etc/permissions", str(partitions["rootfs"])],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    if "org.lineageos.profiles.xml" in permissions_listing:
+        raise PortError(
+            "finished system still declares the org.lineageos.profiles "
+            "feature (ProfileManagerService would start and crash-loop "
+            "system_server)"
+        )
+    # Alpha.12: the installed boot animation must be the
+    # re-authored 640x480 build; the donor's 720x480 animation is
+    # cropped at the right edge on this panel (see ALPHA12.md).
+    bootanimation = mounted_read(partitions["rootfs"], "/system/media/bootanimation.zip")
+    with zipfile.ZipFile(io.BytesIO(bootanimation)) as archive:
+        desc_line = (
+            archive.read("desc.txt").decode("utf-8").strip().splitlines()[0].strip()
+        )
+        first_frame = archive.read("part0/00000.png")
+    if desc_line != "640 480 24":
+        raise PortError(
+            f"finished boot animation has unexpected desc.txt geometry: {desc_line!r}"
+        )
+    frame_width, frame_height = struct.unpack_from(">II", first_frame, 16)
+    if (frame_width, frame_height) != (640, 480):
+        raise PortError(
+            "finished boot animation frames are not 640x480: "
+            f"{frame_width}x{frame_height}"
+        )
+
     mount_report = (
         record_compact_layout(image)
         if allow_compact_userdata
@@ -207,6 +249,8 @@ def verify_image(
             "boot_kernel_matches_source": True,
             "both_dtb_consumers_match": True,
             "mounted_file_checks": checked_files,
+            "profile_manager_feature_undeclared": True,
+            "bootanimation_geometry": "640x480",
             "source_kernel_sha256": hashlib.sha256(source_kernel).hexdigest(),
             "source_kernel_dtb_sha256": hashlib.sha256(source_dtb).hexdigest(),
             "source_mali_sha256": hashlib.sha256(source_mali).hexdigest(),
