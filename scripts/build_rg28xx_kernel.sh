@@ -16,7 +16,7 @@ DTS_SOURCE="$(realpath "$3")"
 OUTPUT_DIR="$(realpath -m "$4")"
 EXPECTED_COMMIT=0cd0547ea405b84b5b60fbc92978ac1bc2b68055
 EXPECTED_DTS_SOURCE_SHA256=0f40677ff8a4440af8e105b2be433b1aec0e04258cbc0c53c4f05f7c458698dd
-EXPECTED_DTS_SHA256=1747df3b731769423169f2eadb11ede7c9d2882386a7fd5639e55bf25f13a122
+EXPECTED_DTS_SHA256=8ff9e635990693722180e0f04bcbca9bbb71fbbdc6d0d555f5dc8183c4aba813
 
 [ -d "$KERNEL_SOURCE/.git" ] || { echo "ERROR: kernel source is not a Git checkout" >&2; exit 2; }
 [ -x "${TOOLCHAIN_PREFIX}gcc" ] || { echo "ERROR: cross compiler not found: ${TOOLCHAIN_PREFIX}gcc" >&2; exit 2; }
@@ -36,9 +36,15 @@ install -m 0644 "$REPO_ROOT/kernel/panel/rg28xx_panel.c" "$PANEL_DIR/rg28xx_pane
 install -m 0644 "$REPO_ROOT/kernel/panel/rg28xx_panel.h" "$PANEL_DIR/rg28xx_panel.h"
 patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0001-rg28xx-panel.patch"
 patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0003-allwinner-vsync-timestamp-compat.patch"
+patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0007-allwinner-vsync-queue-consume.patch"
 patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0005-rg28xx-legacy-audio-drivers.patch"
 patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0006-sunxi-ion-cma-failure.patch"
-patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0002-rg28xx-stock-panel-timing.patch"
+# Alpha.7: patch 0002 (lcd_hbp 66 / lcd_ht 606 / lcd_frm 1) is intentionally
+# NOT applied. Those values are not the stock RG28XX timings: the pinned
+# Knulli/stock DTS ships lcd_hbp=56, lcd_ht=586, lcd_frm=0 (24 MHz dclk,
+# 480x640, ~59.7 Hz), and the alpha.6 hardware log's 17.33 ms vsync period
+# (57.7 Hz) proves the patched 606 total is what produced the unstable,
+# partially-scanned-out panel. The stock values are asserted below.
 patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0004-rg28xx-legacy-audio-bindings.patch"
 printf '%s  %s\n' "$EXPECTED_DTS_SHA256" "$DTS_SOURCE" | sha256sum --check --strict
 
@@ -113,6 +119,20 @@ for marker in binder.devices 'ashmem: initialized' fog_fj035fhd05_v1; do
     }
 done
 grep -aFq 'Anbernic RG28XX' "$OUTPUT_DIR/rg28xx.dtb"
+# The RG28XX DTS carries the complete AXP2202 PMIC node (twi5 @0x34):
+# regulators, battery and USB power supplies and the PEK power key. Assert
+# the compiled DTB keeps them. NOTE: the pinned Orange Pi 4.9 tree contains
+# no AXP2202 MFD/regulator/power-supply driver (its axp2101 family uses a
+# different register map and must NOT be force-matched), so these nodes are
+# currently inert in-kernel; see ALPHA7.md for the documented gap and the
+# path to a vendored AXP2202 driver. The assertions exist so the DTS side
+# stays correct and the gap stays a driver problem, not a data problem.
+for marker in 'x-powers,axp2202' 'axp2202-bat-power-supply' 'axp2202-usb-power-supply' 'axp2202-cldo1' 'axp2101-pek'; do
+    grep -aFq "$marker" "$OUTPUT_DIR/rg28xx.dtb" || {
+        echo "ERROR: built DTB is missing PMIC marker: $marker" >&2
+        exit 1
+    }
+done
 grep -aFq 'fog_fj035fhd05_v1' "$OUTPUT_DIR/rg28xx.dtb"
 for marker in gpio-spk sunxi,cpudai-controller sunxi,audio-codec sndcodec; do
     grep -aFq "$marker" "$OUTPUT_DIR/rg28xx.dtb" || {
@@ -128,9 +148,12 @@ import sys
 
 text = Path(sys.argv[1]).read_text()
 expected = {
-    "lcd_hbp": 0x42,
-    "lcd_ht": 0x25e,
-    "lcd_frm": 1,
+    "lcd_hbp": 0x38,
+    "lcd_ht": 0x24a,
+    "lcd_frm": 0,
+    "lcd_dclk_freq": 0x18,
+    "lcd_x": 0x1e0,
+    "lcd_y": 0x280,
     "pa_ctl_level": 1,
 }
 for key, expected_value in expected.items():
@@ -176,3 +199,4 @@ manifest = {
 PY
 
 echo "Built RG28XX kernel artifacts in $OUTPUT_DIR"
+
