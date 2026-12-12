@@ -1,0 +1,89 @@
+--- a/drivers/power/supply/axp2202_usb_power.c
++++ b/drivers/power/supply/axp2202_usb_power.c
+@@ -166,20 +166,29 @@
+ 	return ret;
+ }
+ 
+-static int axp2202_get_usb_type(struct power_supply *ps,
+-				   union power_supply_propval *val)
++/*
++ * RG28XX adaptation (kernel patch 0009): the TinyVision tree this
++ * driver was vendored from carries a backported
++ * POWER_SUPPLY_PROP_USB_TYPE property (added upstream after 4.9),
++ * but the pinned Orange Pi 4.9 tree's <linux/power_supply.h> has no
++ * such property, so the vendored code did not compile. The
++ * POWER_SUPPLY_USB_TYPE_* values themselves are defined locally in
++ * axp2202_charger.h, and the only consumer of the answer is
++ * axp2202_gpio_power.c, so the SDP/DCP distinction is kept as this
++ * internal helper instead of a power_supply property: it returns
++ * true when the port is treated as SDP (a PC host port: a
++ * sub-adapter input current limit was requested through
++ * POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT), false for DCP (a
++ * dedicated charger). The property was never listed in
++ * axp2202_usb_props[], so no userspace-visible property is lost.
++ */
++bool axp2202_usb_is_sdp_type(struct power_supply *ps)
+ {
+ 	struct axp2202_usb_power *usb_power = power_supply_get_drvdata(ps);
+-	int ret = 0;
+-
+-	if (atomic_read(&usb_power->set_current_limit)) {
+-		val->intval = POWER_SUPPLY_USB_TYPE_SDP;
+-	} else {
+-		val->intval = POWER_SUPPLY_USB_TYPE_DCP;
+-	}
+-
+-	return ret;
+-}
++
++	return atomic_read(&usb_power->set_current_limit) != 0;
++}
++EXPORT_SYMBOL_GPL(axp2202_usb_is_sdp_type);
+ 
+ static int axp2202_get_cc_status(struct power_supply *ps,
+ 				   union power_supply_propval *val)
+@@ -275,9 +284,6 @@
+ 		break;
+ 	case POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN:
+ 		ret = axp2202_get_vindpm(psy, val);
+-		break;
+-	case POWER_SUPPLY_PROP_USB_TYPE:
+-		ret = axp2202_get_usb_type(psy, val);
+ 		break;
+ 	case POWER_SUPPLY_PROP_SCOPE:
+ 		ret = axp2202_get_cc_status(psy, val);
+--- a/drivers/power/supply/axp2202_charger.h
++++ b/drivers/power/supply/axp2202_charger.h
+@@ -253,6 +253,18 @@
+ 	int irq;
+ };
+ 
++struct power_supply;
++
++/*
++ * RG28XX patch 0009: the pinned 4.9 tree has no
++ * POWER_SUPPLY_PROP_USB_TYPE property, so axp2202_gpio_power.c
++ * cannot ask the USB supply for its SDP/DCP type through
++ * power_supply_get_property(). axp2202_usb_power.c exports this
++ * helper instead; it returns true for SDP (PC host port), false
++ * for DCP (dedicated charger).
++ */
++bool axp2202_usb_is_sdp_type(struct power_supply *ps);
++
+ enum power_supply_usb_type {
+ 	POWER_SUPPLY_USB_TYPE_UNKNOWN = 0,
+ 	POWER_SUPPLY_USB_TYPE_SDP,		/* Standard Downstream Port */
+--- a/drivers/power/supply/axp2202_gpio_power.c
++++ b/drivers/power/supply/axp2202_gpio_power.c
+@@ -115,8 +115,9 @@
+ 	if (gpio_power->usb_psy && (!IS_ERR(gpio_power->usb_psy))) {
+ 		power_supply_get_property(gpio_power->usb_psy, POWER_SUPPLY_PROP_ONLINE, &temp);
+ 		if (temp.intval) {
+-			power_supply_get_property(gpio_power->usb_psy, POWER_SUPPLY_PROP_USB_TYPE, &temp);
+-			if (temp.intval == POWER_SUPPLY_USB_TYPE_SDP) {
++			/* RG28XX patch 0009: 4.9 has no POWER_SUPPLY_PROP_USB_TYPE;
++			 * ask the USB supply driver through its internal helper. */
++			if (axp2202_usb_is_sdp_type(gpio_power->usb_psy)) {
+ 				temp.intval = 500;
+ 				np = of_parse_phandle(gpio_power->dev->of_node, "det_usb_supply", 0);
+ 				if (np)
