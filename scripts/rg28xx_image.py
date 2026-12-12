@@ -1179,7 +1179,19 @@ def stock_donor(image_path: Path) -> dict[str, bytes]:
         "kernel": kernel,
         "dtb": dtb,
         "battery_source": battery_source,
-        "battery": rotate_bmp_180(battery_source),
+        # Alpha.12: the stock battery artwork is installed
+        # byte-identical. Alpha.11 and earlier rotated it 180
+        # degrees by analogy with the bootlogo, but the analogy was
+        # wrong: the bootlogo asset is this port's own artwork,
+        # while battery.bmp is Anbernic's production artwork for
+        # the bootloader charge display in the stock boot-resource
+        # /BAT set, authored upright for the stock boot0/U-Boot
+        # (which this build keeps unchanged). Rendering both files
+        # confirms the stock source reads upright as authored and
+        # the rotated install reads upside-down -- matching the
+        # run #34 report that the charger-mode battery art is
+        # wrongly rotated. See ALPHA12.md.
+        "battery": battery_source,
         "boot_header": bytes(boot.header),
     }
 
@@ -1353,7 +1365,9 @@ def prepare_board(
         "recognized_reference_hashes": recognized,
         "bootlogo_source": selected_bootlogo.name,
         "bootlogo_rotation_degrees": 180,
-        "battery_rotation_degrees": 180 if stock is not None else 0,
+        # Alpha.12: stock battery artwork is installed unrotated
+        # (see stock_donor); it was 180 in alpha.11 and earlier.
+        "battery_rotation_degrees": 0,
         "android_primary_display_orientation": "ORIENTATION_270",
         "preserved_android_env_partition": True,
         "preserved_android_ramdisk": True,
