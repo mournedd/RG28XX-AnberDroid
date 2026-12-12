@@ -1177,14 +1177,31 @@ static int axp2202_init_chip(struct axp2202_bat_power *bat_power)
 	/* battery ratio check */
 	regmap_read(bat_power->regmap, AXP2202_GAUGE_SOC, &val);
 	pr_warn("\n\nbat_radio:%d\n\n", val);
-	if (val > 60) {
-		ret = regmap_bulk_read(bat_power->regmap, AXP2202_VBAT_H, data, 2);
-		val = ((data[0] & GENMASK(5, 0)) << 0x08) | (data[1]);
-		pr_warn("\n\nbat_vol:%d\n\n", val);
-		if (val < 3500) {
+	ret = regmap_bulk_read(bat_power->regmap, AXP2202_VBAT_H, data, 2);
+	if (ret == 0) {
+		unsigned int bat_vol = ((data[0] & GENMASK(5, 0)) << 0x08) | (data[1]);
+
+		pr_warn("\n\nbat_vol:%d\n\n", bat_vol);
+		if (val > 60) {
+			if (bat_vol < 3500) {
+				axp2202_reset_mcu(bat_power->regmap);
+				regmap_write(bat_power->regmap, AXP2202_CURVE_CHECK, 0x81);
+				pr_warn("adapt reset gauge: soc > 60%% , bat_vol < 3500\n");
+			}
+		} else if (val <= 5 && bat_vol >= 3600) {
+			/* Alpha.9: mirror of the check above. On the RG28XX
+			 * the gauge reported soc=4% at 3710 mV on every boot
+			 * (and 0% in off-mode charging) with a battery that
+			 * was demonstrably charged: the gauge MCU's SOC
+			 * estimate is inconsistent with the measured cell
+			 * voltage, so reset it the same way and let it
+			 * re-derive SOC from the battery model. 3600 mV is
+			 * far above the near-empty knee of the stock OCV
+			 * curve (pmu_bat_para table), so this cannot fire
+			 * for a genuinely flat cell. See ALPHA9.md. */
 			axp2202_reset_mcu(bat_power->regmap);
 			regmap_write(bat_power->regmap, AXP2202_CURVE_CHECK, 0x81);
-			pr_warn("adapt reset gauge: soc > 60%% , bat_vol < 3500\n");
+			pr_warn("adapt reset gauge: soc <= 5%% , bat_vol >= 3600\n");
 		}
 	}
 	return ret;

@@ -1516,6 +1516,8 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
         repo_root / "kernel/patches/0006-sunxi-ion-cma-failure.patch",
         repo_root / "kernel/patches/0008-rg28xx-axp2202-power-wiring.patch",
         repo_root / "kernel/patches/0009-rg28xx-axp2202-usb-type-4.9.patch",
+        repo_root / "kernel/patches/0010-rg28xx-alpha9-dts-fixes.patch",
+        repo_root / "ALPHA9.md",
         repo_root / "kernel/axp2202/axp2101.h",
         repo_root / "kernel/axp2202/axp2101.c",
         repo_root / "kernel/axp2202/axp2101-i2c.c",
@@ -1662,6 +1664,7 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
             "axp2202-bat-power-supply",
             "power_supply_register",
             "pmu_init_chgvol",
+            "adapt reset gauge: soc <= 5",
         ),
         "kernel/axp2202/axp2202_usb_power.c": ("axp2202-usb-power-supply",),
         "kernel/patches/0008-rg28xx-axp2202-power-wiring.patch": (
@@ -1671,12 +1674,18 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
         "kernel/patches/0009-rg28xx-axp2202-usb-type-4.9.patch": (
             "axp2202_usb_is_sdp_type",
         ),
+        "kernel/patches/0010-rg28xx-alpha9-dts-fixes.patch": (
+            "gpio_power_supply",
+            "vcc33_audio-supply",
+            "clocks = <0x78 0x07 0x102>;",
+        ),
         "scripts/build_rg28xx_kernel.sh": (
             "kernel/axp2202",
             "--enable AXP2202_POWER",
             "CONFIG_AXP2202_POWER=y",
             "pmu_init_chgvol",
             "0009-rg28xx-axp2202-usb-type-4.9.patch",
+            "0010-rg28xx-alpha9-dts-fixes.patch",
         ),
     }
     for relative, markers in axp_checks.items():
@@ -1701,6 +1710,22 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
     if missing_compact:
         raise PortError(
             f"COMPACT.md is missing required content: {', '.join(missing_compact)}"
+        )
+
+    # Alpha.9: the hardware-diagnosis document must stay with the fixes it
+    # justifies (acin enable, codec clocks/supply, gauge SOC guard).
+    alpha9_doc = (repo_root / "ALPHA9.md").read_text(encoding="utf-8")
+    alpha9_markers = (
+        "bat_radio:4",
+        "gpio_power_supply",
+        "moduleclk not exist",
+        "vcc33_audio-supply",
+        "STARTUP_LAYOUT_VALID=1",
+    )
+    missing_alpha9 = [marker for marker in alpha9_markers if marker not in alpha9_doc]
+    if missing_alpha9:
+        raise PortError(
+            f"ALPHA9.md is missing required content: {', '.join(missing_alpha9)}"
         )
     return {"status": "PASS", "target": "Anbernic RG28XX", "files_checked": len(required)}
 

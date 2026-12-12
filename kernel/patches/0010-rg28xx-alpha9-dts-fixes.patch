@@ -1,0 +1,36 @@
+--- a/rg28xx.dts
++++ b/rg28xx.dts
+@@ -2752,7 +2752,7 @@
+ 
+ 				gpio_power_supply {
+ 					compatible = "x-powers,gpio-supply";
+-					status = "disabled";
++					status = "okay";
+ 					pmu_acin_det_gpio = <0x4b 0x07 0x0e 0x01>;
+ 					det_usb_supply = <0x4c>;
+ 					linux,phandle = <0x4a>;
+@@ -3330,7 +3330,7 @@
+ 			#sound-dai-cells = <0x00>;
+ 			compatible = "allwinner,sunxi-snd-codec";
+ 			reg = <0x00 0x5096000 0x00 0x31c>;
+-			clocks = <0x07 0x74>;
++			clocks = <0x78 0x07 0x102>;
+ 			/* Orange Pi 4.9 H700 legacy binding; stock PA5 speaker enable. */
+ 			gpio-spk = <0x4b 0x08 0x05 0x01>;
+ 			pa_ctl_level = <0x01>;
+@@ -3338,6 +3338,7 @@
+ 			ramp_func_used = <0x01>;
+ 			status = "okay";
+ 			allen_amp_power = "axp2202-cldo1";
++			vcc33_audio-supply = <0x5c>;
+ 			avcc-external;
+ 			avcc-supply = <0x57>;
+ 			avcc-vol = <0x1b7740>;
+@@ -3358,6 +3359,7 @@
+ 		codec_plat {
+ 			#sound-dai-cells = <0x00>;
+ 			compatible = "allwinner,sunxi-snd-plat-aaudio";
++			reg = <0x00 0x5096000 0x00 0x31c>;
+ 			playback-cma = <0x80>;
+ 			capture-cma = <0x80>;
+ 			tx-fifo-size = <0x80>;

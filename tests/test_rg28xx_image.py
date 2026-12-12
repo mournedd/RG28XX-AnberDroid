@@ -585,7 +585,9 @@ class HardwareFixTests(unittest.TestCase):
         self.assertIn('"lcd_hbp": 0x38', builder)
         self.assertIn('"lcd_ht": 0x24a', builder)
         self.assertIn('"lcd_frm": 0', builder)
-        self.assertIn("8ff9e635990693722180e0f04bcbca9bbb71fbbdc6d0d555f5dc8183c4aba813", builder)
+        # Patched-DTS hash: stock + patch 0004 (alpha.7) + patch 0010
+        # (alpha.9 acin/codec fixes, see ALPHA9.md).
+        self.assertIn("d2225a33e977576c0972edc2786171501ba0f159e84e9546a7958310add26585", builder)
         self.assertIn("x-powers,axp2202", builder)
         # Magisk is fully removed from the build path.
         self.assertFalse((REPO_ROOT / "scripts/patch_magisk_boot.sh").exists())
@@ -657,6 +659,33 @@ class HardwareFixTests(unittest.TestCase):
         self.assertIn('"pmu_init_chgvol": 0x1004', builder)
         self.assertIn('"pmu_runtime_chgcur": 0x5dc', builder)
         self.assertIn('"pmu_battery_cap": 0xbb8', builder)
+
+    def test_alpha9_dts_fixes_and_gauge_guard(self) -> None:
+        # Patch 0010 repairs the three DTS defects the first hardware
+        # test proved (see ALPHA9.md): the disabled acin/gpio supply
+        # that dead-ended the AXP2202 vbus-det path, the codec's
+        # missing third clock and vcc33_audio rail, and codec_plat's
+        # missing reg window.
+        patch = (REPO_ROOT / "kernel/patches/0010-rg28xx-alpha9-dts-fixes.patch").read_text()
+        self.assertIn("gpio_power_supply", patch)
+        self.assertIn('-status = "disabled";', patch.replace("\t", ""))
+        self.assertIn('+status = "okay";', patch.replace("\t", ""))
+        self.assertIn("clocks = <0x78 0x07 0x102>;", patch)
+        self.assertIn("vcc33_audio-supply = <0x5c>;", patch)
+        self.assertIn("reg = <0x00 0x5096000 0x00 0x31c>;", patch)
+        builder = (REPO_ROOT / "scripts/build_rg28xx_kernel.sh").read_text()
+        self.assertIn("0010-rg28xx-alpha9-dts-fixes.patch", builder)
+        self.assertIn("vcc33_audio-supply", builder)
+        self.assertIn("gpio_power_supply is not status=okay", builder)
+        # The gauge guard mirrors the vendor's own SOC/voltage sanity
+        # check for the opposite mismatch (SOC 4% at 3710 mV on
+        # hardware) and always logs the measured cell voltage.
+        battery = (REPO_ROOT / "kernel/axp2202/axp2202_battery.c").read_text()
+        self.assertIn("adapt reset gauge: soc <= 5%% , bat_vol >= 3600", battery)
+        self.assertIn("adapt reset gauge: soc > 60%% , bat_vol < 3500", battery)
+        doc = (REPO_ROOT / "ALPHA9.md").read_text()
+        self.assertIn("bat_radio:4", doc)
+        self.assertIn("STARTUP_LAYOUT_VALID=1", doc)
 
     def test_keymint_fix_script_disables_donor_service(self) -> None:
         script = (REPO_ROOT / "scripts/apply_keymint_fix.py").read_text()
