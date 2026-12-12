@@ -4,6 +4,12 @@ run-name: Build RG28XX source-kernel image by @${{ github.actor }}
 
 on:
   workflow_dispatch:
+    inputs:
+      compact_userdata_mib:
+        description: 'Compact variant: userdata size in MiB (multiple of 32, 512-8192; 2048 gives a ~5.3 GiB image). Leave empty for the standard full-layout image. See COMPACT.md.'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: write
@@ -148,15 +154,36 @@ jobs:
 
 
       - name: Build flashable RG28XX image
+        env:
+          COMPACT_USERDATA_MIB: ${{ inputs.compact_userdata_mib }}
         run: |
+          EFFECTIVE_OUTPUT_NAME="$OUTPUT_NAME"
+          COMPACT_ARGS=()
+          if [ -n "$COMPACT_USERDATA_MIB" ]; then
+            case "$COMPACT_USERDATA_MIB" in
+              ''|*[!0-9]*)
+                echo "compact_userdata_mib must be a whole number of MiB" >&2
+                exit 2
+                ;;
+            esac
+            if [ "$COMPACT_USERDATA_MIB" -lt 512 ] || [ "$COMPACT_USERDATA_MIB" -gt 8192 ] \
+              || [ $((COMPACT_USERDATA_MIB % 32)) -ne 0 ]; then
+              echo "compact_userdata_mib must be a multiple of 32 between 512 and 8192" >&2
+              exit 2
+            fi
+            COMPACT_ARGS=(--compact-userdata-mib "$COMPACT_USERDATA_MIB")
+            EFFECTIVE_OUTPUT_NAME="${OUTPUT_NAME}-compact${COMPACT_USERDATA_MIB}"
+            echo "OUTPUT_NAME=$EFFECTIVE_OUTPUT_NAME" >> "$GITHUB_ENV"
+          fi
           sudo scripts/build_rg28xx_port.sh \
             --launcher-apk launcher/app/build/outputs/apk/debug/app-debug.apk \
             --kernel-image work/kernel/rg28xx-kernel.img.gz \
             --kernel-dtb work/kernel/rg28xx.dtb \
             --mali-module work/kernel/mali_kbase.ko \
+            "${COMPACT_ARGS[@]}" \
             work/andr36oid-base.img.gz \
             work/rg28xx-stock.img \
-            "dist/${OUTPUT_NAME}.img.gz"
+            "dist/${EFFECTIVE_OUTPUT_NAME}.img.gz"
           sudo chown -R "$(id -u):$(id -g)" dist
 
       - name: Verify build products
@@ -169,9 +196,19 @@ jobs:
           test -s "dist/${OUTPUT_NAME}.img.gz"
           test -s "dist/${OUTPUT_NAME}.stock-boot.img"
           raw_bytes="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["raw_image_bytes"])' "dist/${OUTPUT_NAME}.manifest.json")"
-          # The inherited native startup validator requires the complete V43
-          # layout, including the original backup GPT at LBA 23,635,967.
-          test "$raw_bytes" = 12101615616
+          compacted="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("compacted_userdata", False))' "dist/${OUTPUT_NAME}.verification.json")"
+          if [ "$compacted" = "True" ]; then
+            # Compact variant (COMPACT.md): the patched native handoff accepts
+            # the compact GPT; the image must be smaller than the full layout
+            # and the manifest must agree with the verification report.
+            test "$raw_bytes" -lt 12101615616
+            verified_bytes="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["raw_image_bytes"])' "dist/${OUTPUT_NAME}.verification.json")"
+            test "$raw_bytes" = "$verified_bytes"
+          else
+            # The inherited native startup validator requires the complete V43
+            # layout, including the original backup GPT at LBA 23,635,967.
+            test "$raw_bytes" = 12101615616
+          fi
 
       - name: Copy source-build provenance
         run: |
