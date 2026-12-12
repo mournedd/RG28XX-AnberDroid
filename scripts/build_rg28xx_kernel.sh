@@ -16,7 +16,7 @@ DTS_SOURCE="$(realpath "$3")"
 OUTPUT_DIR="$(realpath -m "$4")"
 EXPECTED_COMMIT=0cd0547ea405b84b5b60fbc92978ac1bc2b68055
 EXPECTED_DTS_SOURCE_SHA256=0f40677ff8a4440af8e105b2be433b1aec0e04258cbc0c53c4f05f7c458698dd
-EXPECTED_DTS_SHA256=d2225a33e977576c0972edc2786171501ba0f159e84e9546a7958310add26585
+EXPECTED_DTS_SHA256=3ab4996f10136d67bbf15b57186ecc817a7f398a87b740252b25754c501a710b
 
 [ -d "$KERNEL_SOURCE/.git" ] || { echo "ERROR: kernel source is not a Git checkout" >&2; exit 2; }
 [ -x "${TOOLCHAIN_PREFIX}gcc" ] || { echo "ERROR: cross compiler not found: ${TOOLCHAIN_PREFIX}gcc" >&2; exit 2; }
@@ -68,6 +68,17 @@ patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0003-allwin
 patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0007-allwinner-vsync-queue-consume.patch"
 patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0005-rg28xx-legacy-audio-drivers.patch"
 patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0006-sunxi-ion-cma-failure.patch"
+# Alpha.10: patch 0012 sets lcd_div=2 for the LCD_IF_HV row of the
+# lowlevel_v33x clk_tbl (the only low-level DE directory compiled for
+# CONFIG_ARCH_SUN50IW9). DISP fixes the RGB TCON divider at 6, so with
+# lcd_div=1 it requests pll_video0x4 = 24 MHz x 6 = 144 MHz — below that
+# PLL's 288 MHz table floor — and the clock framework silently rounds
+# the PLL up to 288 MHz, doubling the real pixel clock to 48 MHz
+# (~119 Hz refresh, the soft/wavy/interleaved picture seen on hardware
+# in every build so far). With lcd_div=2 the request is exactly the
+# legal 288 MHz, the TCON clock lands at 144 MHz and dclk at the
+# designed 24 MHz. See ALPHA10.md.
+patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0012-rg28xx-alpha10-disp-hv-lcd-div.patch"
 # Alpha.7: patch 0002 (lcd_hbp 66 / lcd_ht 606 / lcd_frm 1) is intentionally
 # NOT applied. Those values are not the stock RG28XX timings: the pinned
 # Knulli/stock DTS ships lcd_hbp=56, lcd_ht=586, lcd_frm=0 (24 MHz dclk,
@@ -82,8 +93,18 @@ patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0004-rg28xx-legacy-au
 # two of the three clocks the pinned sun50iw9 codec driver requires
 # (pll_audio, pll_audiox4, codec_4x) and no vcc33_audio supply, so its
 # probe failed -ENOENT; and codec_plat had no reg resource for the
-# cpudai driver. The patched-DTS hash above covers 0004 + 0010.
+# cpudai driver. The patched-DTS hash above covers 0004 + 0010 + 0011.
 patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0010-rg28xx-alpha9-dts-fixes.patch"
+# Alpha.10: patch 0011 completes the acin fix alpha.9 started. Enabling
+# gpio_power_supply exposed that the three PMU detect-GPIO properties
+# (pmu_vbus_det_gpio, pmu_acin_usbid_drv, pmu_acin_det_gpio) carry only
+# three argument cells while the sunxi pinctrl node declares
+# #gpio-cells = 6, so OF phandle parsing fails ("arguments longer than
+# property") and both AXP2202 power drivers fail to obtain their GPIOs.
+# 0011 pads the three specifiers to the full six-cell sunxi form
+# (port, pin, mul_sel, then 0xffffffff "no change" for pull/drv/data,
+# the same filler the other specifiers in this DTS use). See ALPHA10.md.
+patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0011-rg28xx-alpha10-acin-gpio-cells.patch"
 printf '%s  %s\n' "$EXPECTED_DTS_SHA256" "$DTS_SOURCE" | sha256sum --check --strict
 
 export ARCH=arm64
@@ -228,6 +249,20 @@ if not re.search(r"clocks\s*=\s*<0x78 0x0*7 0x102>;", text):
 if len(re.findall(r"reg\s*=\s*<0x0+ 0x5096000 0x0+ 0x31c>;", text)) < 2:
     print("ERROR: compiled DTB codec_plat is missing the codec reg window", file=sys.stderr)
     raise SystemExit(1)
+# Alpha.10 DTS contract (patch 0011, see ALPHA10.md): the three PMU
+# detect-GPIO specifiers must be full six-cell sunxi GPIO references
+# (phandle + port, pin, mul_sel, pull, drv_level, data). With only
+# three argument cells the OF parser rejects them ("arguments longer
+# than property") because the pinctrl node declares #gpio-cells = 6,
+# and the AXP2202 acin/vbus-det path can never obtain its GPIOs.
+for prop, pin in (("pmu_acin_usbid_drv", "0x0*c"), ("pmu_vbus_det_gpio", "0x0*d"),
+                  ("pmu_acin_det_gpio", "0x0*e")):
+    pattern = (rf"{prop}\s*=\s*<0x4b 0x0*7 {pin} 0x0*1 "
+               rf"0xffffffff 0xffffffff 0xffffffff>;")
+    if not re.search(pattern, text):
+        print(f"ERROR: compiled DTB {prop} is not a full six-cell GPIO specifier",
+              file=sys.stderr)
+        raise SystemExit(1)
 PY
 rm -f "$OUTPUT_DIR/rg28xx.dts"
 "${TOOLCHAIN_PREFIX}readelf" -h "$OUTPUT_DIR/mali_kbase.ko" | grep -Fq 'AArch64'

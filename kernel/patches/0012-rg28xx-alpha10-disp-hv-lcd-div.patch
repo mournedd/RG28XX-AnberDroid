@@ -1,0 +1,11 @@
+--- a/drivers/video/fbdev/sunxi/disp2/disp/de/lowlevel_v33x/disp_al_tcon.c
++++ b/drivers/video/fbdev/sunxi/disp2/disp/de/lowlevel_v33x/disp_al_tcon.c
+@@ -74,7 +74,7 @@
+ 	};
+ #else
+ 	static struct lcd_clk_info clk_tbl[] = {
+-		{LCD_IF_HV, 6, 1, 1, 0},
++		{LCD_IF_HV, 6, 2, 1, 0},
+ 		{LCD_IF_CPU, 12, 1, 1, 0},
+ 		{LCD_IF_LVDS, 7, 1, 1, 0},
+ #if defined (DSI_VERSION_28)

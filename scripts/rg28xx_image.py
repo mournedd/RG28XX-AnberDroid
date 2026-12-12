@@ -1518,6 +1518,9 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
         repo_root / "kernel/patches/0009-rg28xx-axp2202-usb-type-4.9.patch",
         repo_root / "kernel/patches/0010-rg28xx-alpha9-dts-fixes.patch",
         repo_root / "ALPHA9.md",
+        repo_root / "kernel/patches/0011-rg28xx-alpha10-acin-gpio-cells.patch",
+        repo_root / "kernel/patches/0012-rg28xx-alpha10-disp-hv-lcd-div.patch",
+        repo_root / "ALPHA10.md",
         repo_root / "kernel/axp2202/axp2101.h",
         repo_root / "kernel/axp2202/axp2101.c",
         repo_root / "kernel/axp2202/axp2101-i2c.c",
@@ -1679,6 +1682,15 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
             "vcc33_audio-supply",
             "clocks = <0x78 0x07 0x102>;",
         ),
+        "kernel/patches/0011-rg28xx-alpha10-acin-gpio-cells.patch": (
+            "pmu_vbus_det_gpio",
+            "pmu_acin_det_gpio",
+            "0xffffffff 0xffffffff 0xffffffff",
+        ),
+        "kernel/patches/0012-rg28xx-alpha10-disp-hv-lcd-div.patch": (
+            "disp_al_tcon.c",
+            "{LCD_IF_HV, 6, 2, 1, 0}",
+        ),
         "scripts/build_rg28xx_kernel.sh": (
             "kernel/axp2202",
             "--enable AXP2202_POWER",
@@ -1686,6 +1698,8 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
             "pmu_init_chgvol",
             "0009-rg28xx-axp2202-usb-type-4.9.patch",
             "0010-rg28xx-alpha9-dts-fixes.patch",
+            "0011-rg28xx-alpha10-acin-gpio-cells.patch",
+            "0012-rg28xx-alpha10-disp-hv-lcd-div.patch",
         ),
     }
     for relative, markers in axp_checks.items():
@@ -1726,6 +1740,22 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
     if missing_alpha9:
         raise PortError(
             f"ALPHA9.md is missing required content: {', '.join(missing_alpha9)}"
+        )
+
+    # Alpha.10: the diagnosis document must stay with the fixes it
+    # justifies (six-cell PMU GPIO specifiers, DISP HV lcd_div=2).
+    alpha10_doc = (repo_root / "ALPHA10.md").read_text(encoding="utf-8")
+    alpha10_markers = (
+        "arguments longer than property",
+        "#gpio-cells",
+        "lcd_div",
+        "dclk(24000000)",
+        "STARTUP_LAYOUT_VALID=1",
+    )
+    missing_alpha10 = [marker for marker in alpha10_markers if marker not in alpha10_doc]
+    if missing_alpha10:
+        raise PortError(
+            f"ALPHA10.md is missing required content: {', '.join(missing_alpha10)}"
         )
     return {"status": "PASS", "target": "Anbernic RG28XX", "files_checked": len(required)}
 

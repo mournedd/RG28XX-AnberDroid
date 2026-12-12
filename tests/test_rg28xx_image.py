@@ -586,8 +586,9 @@ class HardwareFixTests(unittest.TestCase):
         self.assertIn('"lcd_ht": 0x24a', builder)
         self.assertIn('"lcd_frm": 0', builder)
         # Patched-DTS hash: stock + patch 0004 (alpha.7) + patch 0010
-        # (alpha.9 acin/codec fixes, see ALPHA9.md).
-        self.assertIn("d2225a33e977576c0972edc2786171501ba0f159e84e9546a7958310add26585", builder)
+        # (alpha.9 acin/codec fixes, see ALPHA9.md) + patch 0011
+        # (alpha.10 six-cell PMU GPIO specifiers, see ALPHA10.md).
+        self.assertIn("3ab4996f10136d67bbf15b57186ecc817a7f398a87b740252b25754c501a710b", builder)
         self.assertIn("x-powers,axp2202", builder)
         # Magisk is fully removed from the build path.
         self.assertFalse((REPO_ROOT / "scripts/patch_magisk_boot.sh").exists())
@@ -685,6 +686,45 @@ class HardwareFixTests(unittest.TestCase):
         self.assertIn("adapt reset gauge: soc > 60%% , bat_vol < 3500", battery)
         doc = (REPO_ROOT / "ALPHA9.md").read_text()
         self.assertIn("bat_radio:4", doc)
+        self.assertIn("STARTUP_LAYOUT_VALID=1", doc)
+
+    def test_alpha10_acin_gpio_cells_and_disp_lcd_div(self) -> None:
+        # Patch 0011 (see ALPHA10.md): the three PMU detect-GPIO
+        # specifiers in the stock DTS carry only three argument cells
+        # while the sunxi pinctrl declares #gpio-cells = 6, so the OF
+        # parser rejected them ("arguments longer than property") and
+        # the AXP2202 acin/vbus-det path stayed dead even after
+        # alpha.9 enabled the gpio_power_supply node. 0011 pads them
+        # to the full six-cell form with 0xffffffff fillers.
+        dts_patch = (REPO_ROOT / "kernel/patches/0011-rg28xx-alpha10-acin-gpio-cells.patch").read_text()
+        for marker in (
+            "pmu_acin_usbid_drv = <0x4b 0x07 0x0c 0x01 0xffffffff 0xffffffff 0xffffffff>;",
+            "pmu_vbus_det_gpio = <0x4b 0x07 0x0d 0x01 0xffffffff 0xffffffff 0xffffffff>;",
+            "pmu_acin_det_gpio = <0x4b 0x07 0x0e 0x01 0xffffffff 0xffffffff 0xffffffff>;",
+        ):
+            self.assertIn(marker, dts_patch)
+        # Patch 0012: DISP's fixed TCON divider (6) made it request a
+        # 144 MHz PLL that pll_video0x4 cannot represent (288 MHz
+        # floor), doubling the real pixel clock to 48 MHz / ~119 Hz.
+        # lcd_div=2 for the LCD_IF_HV row of the lowlevel_v33x clock
+        # table (the only DE directory built for sun50iw9) makes the
+        # request a legal 288 MHz and dclk the designed 24 MHz.
+        disp_patch = (REPO_ROOT / "kernel/patches/0012-rg28xx-alpha10-disp-hv-lcd-div.patch").read_text()
+        self.assertIn("lowlevel_v33x/disp_al_tcon.c", disp_patch)
+        self.assertIn("-{LCD_IF_HV, 6, 1, 1, 0},", disp_patch.replace("\t", ""))
+        self.assertIn("+{LCD_IF_HV, 6, 2, 1, 0},", disp_patch.replace("\t", ""))
+        builder = (REPO_ROOT / "scripts/build_rg28xx_kernel.sh").read_text()
+        self.assertIn("0011-rg28xx-alpha10-acin-gpio-cells.patch", builder)
+        self.assertIn("0012-rg28xx-alpha10-disp-hv-lcd-div.patch", builder)
+        self.assertIn("pmu_vbus_det_gpio", builder)
+        self.assertIn("six-cell GPIO specifier", builder)
+        # Rotation is deliberately NOT changed in alpha.10: 270 stays
+        # until a launcher photo proves 90 (see ALPHA10.md §3).
+        image_tool = (REPO_ROOT / "scripts/rg28xx_image.py").read_text()
+        self.assertIn('"android_hwrotation": 270', image_tool)
+        doc = (REPO_ROOT / "ALPHA10.md").read_text()
+        self.assertIn("arguments longer than property", doc)
+        self.assertIn("dclk(24000000)", doc)
         self.assertIn("STARTUP_LAYOUT_VALID=1", doc)
 
     def test_keymint_fix_script_disables_donor_service(self) -> None:
