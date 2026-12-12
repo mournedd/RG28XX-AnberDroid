@@ -606,6 +606,51 @@ class HardwareFixTests(unittest.TestCase):
         self.assertIn("return -ENOMEM;", ion_patch)
         self.assertNotIn("+return ION_CMA_ALLOCATE_FAILED;", ion_patch)
 
+    def test_alpha8_axp2202_driver_is_vendored_and_enabled(self) -> None:
+        # Alpha.8: the AXP2202 PMIC driver family is vendored under
+        # kernel/axp2202/ (Allwinner BSP 4.9, via YuzukiHD/TinyVision) and
+        # installed over the pinned tree's axp2101 family by the kernel
+        # build, because the pinned tree has no AXP2202 variant at all.
+        axp_dir = REPO_ROOT / "kernel/axp2202"
+        i2c = (axp_dir / "axp2101-i2c.c").read_text()
+        self.assertIn('.compatible = "x-powers,axp2202"', i2c)
+        self.assertIn("AXP2202_ID", i2c)
+        core = (axp_dir / "axp2101.c").read_text()
+        self.assertIn("axp2202_cells", core)
+        self.assertIn("axp2202_regmap_config", core)
+        self.assertIn("axp2202_irq_chip", core)
+        regulator = (axp_dir / "axp2101-regulator.c").read_text()
+        # Every rail the stock DTS names, including cldo1 (codec avcc).
+        for rail in ("DCDC1", "DCDC2", "DCDC3", "DCDC4", "ALDO1", "BLDO1",
+                     "CLDO1", "CLDO2", "CLDO3", "CLDO4", "CPUSLDO"):
+            self.assertIn(f"AXP2202_{rail}", regulator)
+        self.assertIn('(AXP2202, RTCLDO, "rtcldo"', regulator)
+        battery = (axp_dir / "axp2202_battery.c").read_text()
+        self.assertIn("axp2202-bat-power-supply", battery)
+        self.assertIn("power_supply_register", battery)
+        # Charge limits come from the DTS (pmu_* properties), not from
+        # hardcoded driver defaults.
+        self.assertIn("pmu_init_chgvol", battery)
+        self.assertIn("pmu_runtime_chgcur", battery)
+        usb = (axp_dir / "axp2202_usb_power.c").read_text()
+        self.assertIn("axp2202-usb-power-supply", usb)
+        pek = (axp_dir / "axp2101-pek.c").read_text()
+        self.assertIn("AXP2202_ID", pek)
+        wiring = (REPO_ROOT / "kernel/patches/0008-rg28xx-axp2202-power-wiring.patch").read_text()
+        self.assertIn("config AXP2202_POWER", wiring)
+        self.assertIn("axp2202_battery.o", wiring)
+        self.assertIn("axp2202_usb_power.o", wiring)
+        builder = (REPO_ROOT / "scripts/build_rg28xx_kernel.sh").read_text()
+        self.assertIn("kernel/axp2202", builder)
+        self.assertIn("--enable AXP2202_POWER", builder)
+        self.assertIn("CONFIG_AXP2202_POWER=y", builder)
+        self.assertIn("0008-rg28xx-axp2202-power-wiring.patch", builder)
+        # Stock charge contract asserted in the compiled DTB: 4100 mV
+        # charge target, 1500 mA charge currents, 3000 mAh capacity.
+        self.assertIn('"pmu_init_chgvol": 0x1004', builder)
+        self.assertIn('"pmu_runtime_chgcur": 0x5dc', builder)
+        self.assertIn('"pmu_battery_cap": 0xbb8', builder)
+
     def test_keymint_fix_script_disables_donor_service(self) -> None:
         script = (REPO_ROOT / "scripts/apply_keymint_fix.py").read_text()
         self.assertIn("vendor.keymint-default", script)

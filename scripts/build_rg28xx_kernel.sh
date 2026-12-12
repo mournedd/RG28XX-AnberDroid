@@ -34,6 +34,32 @@ esac
 PANEL_DIR="$KERNEL_SOURCE/drivers/video/fbdev/sunxi/disp2/disp/lcd"
 install -m 0644 "$REPO_ROOT/kernel/panel/rg28xx_panel.c" "$PANEL_DIR/rg28xx_panel.c"
 install -m 0644 "$REPO_ROOT/kernel/panel/rg28xx_panel.h" "$PANEL_DIR/rg28xx_panel.h"
+# Alpha.8: vendor the AXP2202 PMIC driver family. The pinned Orange Pi tree
+# ships the axp2101 family core/regulator/PEK but with no AXP2202 variant
+# (no "x-powers,axp2202" match, no AXP2202 regulator description) and its
+# power/supply directory has no axp2101-family power supplies at all, so
+# the complete stock DTS PMIC node was inert. The files under
+# kernel/axp2202/ are the Allwinner BSP 4.9 driver family from
+# YuzukiHD/TinyVision (kernel/linux-4.9 @
+# 356b94946a4887b721423f41711c7bc94fe74a18, GPLv2, headers preserved),
+# whose register map was cross-checked against mainline's AXP717 support
+# (AXP2202 is the BSP name for the same chip): DCDC1-4 control registers
+# 0x83-0x86, LDO enables 0x90/0x91, ALDO1 0x93, BLDO1 0x97, CLDO1 0x9b,
+# CPUSLDO 0x9f and the DCDC voltage ranges all match. They are installed
+# over the tree's family files, the same pattern as the panel driver
+# above; patch 0008 adds the power-supply Kconfig/Makefile wiring the
+# Orange Pi tree lacks. See ALPHA8.md.
+AXP_DIR="$REPO_ROOT/kernel/axp2202"
+install -m 0644 "$AXP_DIR/axp2101.h" "$KERNEL_SOURCE/include/linux/mfd/axp2101.h"
+install -m 0644 "$AXP_DIR/axp2101.c" "$KERNEL_SOURCE/drivers/mfd/axp2101.c"
+install -m 0644 "$AXP_DIR/axp2101-i2c.c" "$KERNEL_SOURCE/drivers/mfd/axp2101-i2c.c"
+install -m 0644 "$AXP_DIR/axp2101-regulator.c" "$KERNEL_SOURCE/drivers/regulator/axp2101-regulator.c"
+install -m 0644 "$AXP_DIR/axp2101-pek.c" "$KERNEL_SOURCE/drivers/input/misc/axp2101-pek.c"
+install -m 0644 "$AXP_DIR/axp2202_battery.c" "$KERNEL_SOURCE/drivers/power/supply/axp2202_battery.c"
+install -m 0644 "$AXP_DIR/axp2202_charger.h" "$KERNEL_SOURCE/drivers/power/supply/axp2202_charger.h"
+install -m 0644 "$AXP_DIR/axp2202_usb_power.c" "$KERNEL_SOURCE/drivers/power/supply/axp2202_usb_power.c"
+install -m 0644 "$AXP_DIR/axp2202_gpio_power.c" "$KERNEL_SOURCE/drivers/power/supply/axp2202_gpio_power.c"
+patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0008-rg28xx-axp2202-power-wiring.patch"
 patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0001-rg28xx-panel.patch"
 patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0003-allwinner-vsync-timestamp-compat.patch"
 patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0007-allwinner-vsync-queue-consume.patch"
@@ -68,7 +94,9 @@ make -C "$KERNEL_SOURCE" sun50iw9p1smp_h700_android_defconfig
     --disable ANDROID_PARANOID_NETWORK \
     --enable INPUT_POLLDEV \
     --enable INPUT_JOYDEV \
-    --enable KEYBOARD_GPIO_POLLED
+    --enable KEYBOARD_GPIO_POLLED \
+    --enable AXP2202_POWER \
+    --enable AXP2202_GPIO_POWER
 make -C "$KERNEL_SOURCE" olddefconfig
 
 MISSING_CONFIG=0
@@ -87,6 +115,12 @@ for required in \
     CONFIG_INPUT_POLLDEV=y \
     CONFIG_INPUT_JOYDEV=y \
     CONFIG_KEYBOARD_GPIO_POLLED=y \
+    CONFIG_MFD_AXP2101=y \
+    CONFIG_MFD_AXP2101_I2C=y \
+    CONFIG_REGULATOR_AXP2101=y \
+    CONFIG_INPUT_AXP2101_PEK=y \
+    CONFIG_AXP2202_POWER=y \
+    CONFIG_AXP2202_GPIO_POWER=y \
     'CONFIG_SUNXI_GPU_TYPE="mali-g31"'
 do
     grep -Fqx "$required" "$KERNEL_SOURCE/.config" || {
@@ -112,7 +146,7 @@ install -m 0644 "$MODULE_DIR/mali_kbase.ko" "$OUTPUT_DIR/mali_kbase.ko"
 install -m 0644 "$KERNEL_SOURCE/.config" "$OUTPUT_DIR/rg28xx-kernel.config"
 
 gzip -dc "$OUTPUT_DIR/rg28xx-kernel.img.gz" > "$OUTPUT_DIR/rg28xx-kernel.Image"
-for marker in binder.devices 'ashmem: initialized' fog_fj035fhd05_v1; do
+for marker in binder.devices 'ashmem: initialized' fog_fj035fhd05_v1 'axp2202-bat-power-supply' 'axp2202-battery'; do
     grep -aFq "$marker" "$OUTPUT_DIR/rg28xx-kernel.Image" || {
         echo "ERROR: built kernel is missing marker: $marker" >&2
         exit 1
@@ -121,12 +155,12 @@ done
 grep -aFq 'Anbernic RG28XX' "$OUTPUT_DIR/rg28xx.dtb"
 # The RG28XX DTS carries the complete AXP2202 PMIC node (twi5 @0x34):
 # regulators, battery and USB power supplies and the PEK power key. Assert
-# the compiled DTB keeps them. NOTE: the pinned Orange Pi 4.9 tree contains
-# no AXP2202 MFD/regulator/power-supply driver (its axp2101 family uses a
-# different register map and must NOT be force-matched), so these nodes are
-# currently inert in-kernel; see ALPHA7.md for the documented gap and the
-# path to a vendored AXP2202 driver. The assertions exist so the DTS side
-# stays correct and the gap stays a driver problem, not a data problem.
+# the compiled DTB keeps them. Alpha.8 vendors the AXP2202 driver family
+# (see the install block above and ALPHA8.md), so these nodes now bind;
+# the stock charge parameters asserted in the Python block below are the
+# safety contract the battery driver programs into the chip and must not
+# drift: charge target 4100 mV, runtime/suspend/shutdown charge current
+# 1500 mA, battery capacity 3000 mAh — all exactly as stock DTS ships.
 for marker in 'x-powers,axp2202' 'axp2202-bat-power-supply' 'axp2202-usb-power-supply' 'axp2202-cldo1' 'axp2101-pek'; do
     grep -aFq "$marker" "$OUTPUT_DIR/rg28xx.dtb" || {
         echo "ERROR: built DTB is missing PMIC marker: $marker" >&2
@@ -155,6 +189,13 @@ expected = {
     "lcd_x": 0x1e0,
     "lcd_y": 0x280,
     "pa_ctl_level": 1,
+    # Stock AXP2202 charge contract (alpha.8 safety assertions): the
+    # vendored battery driver programs exactly these DTS values.
+    "pmu_init_chgvol": 0x1004,
+    "pmu_runtime_chgcur": 0x5dc,
+    "pmu_suspend_chgcur": 0x5dc,
+    "pmu_shutdown_chgcur": 0x5dc,
+    "pmu_battery_cap": 0xbb8,
 }
 for key, expected_value in expected.items():
     match = re.search(rf"\b{key}\s*=\s*<0x([0-9a-fA-F]+)>", text)

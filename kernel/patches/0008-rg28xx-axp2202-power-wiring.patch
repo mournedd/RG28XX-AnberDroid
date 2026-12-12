@@ -1,0 +1,30 @@
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -597,4 +597,17 @@
+ 	  This driver provides support for the power supply features of
+ 	  AXP20x PMIC.
+ 
++config AXP2202_POWER
++	tristate "AXP2202 power supply driver"
++	depends on MFD_AXP2101
++	help
++	  This driver provides support for the power supply features of
++	  AXP2202 PMIC.
++
++config AXP2202_GPIO_POWER
++	tristate "AXP2202 power virtual acin"
++	depends on MFD_AXP2101
++	help
++	  This driver provides support for acin function in AXP2202 PMIC.
++
+ endif # POWER_SUPPLY
+--- a/drivers/power/supply/Makefile
++++ b/drivers/power/supply/Makefile
+@@ -73,3 +73,7 @@
+ obj-$(CONFIG_AXP288_FUEL_GAUGE) += axp288_fuel_gauge.o
+ obj-$(CONFIG_AXP288_CHARGER)	+= axp288_charger.o
+ obj-$(CONFIG_AW_AXP)		+= axp/
++
++obj-$(CONFIG_AXP2202_POWER)     += axp2202_usb_power.o
++obj-$(CONFIG_AXP2202_POWER)     += axp2202_battery.o
++obj-$(CONFIG_AXP2202_GPIO_POWER) += axp2202_gpio_power.o

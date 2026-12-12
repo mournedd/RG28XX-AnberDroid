@@ -106,6 +106,18 @@ that an upstream author developed, tested, supports, or endorses this port.
   alpha.6 build.
 - **YuzukiHD** — host of the checksum-pinned Linaro GCC 5.3.1 toolchain archive
   used to reproduce the vendor kernel ABI and matching Mali module.
+- **[YuzukiHD/TinyVision](https://github.com/YuzukiHD/TinyVision)** — source
+  of the vendored AXP2202 PMIC driver family in `kernel/axp2202/`
+  (`kernel/linux-4.9` at commit
+  `356b94946a4887b721423f41711c7bc94fe74a18`): the Allwinner BSP 4.9
+  axp2101-family MFD/regulator/PEK files with AXP2202 support and the
+  `axp2202_battery.c` / `axp2202_usb_power.c` / `axp2202_gpio_power.c`
+  power supplies, imported unmodified under GPLv2 with their original
+  copyright headers (alpha.8, see ALPHA8.md). The underlying drivers are
+  Allwinner BSP / X-Powers code; the AXP2202 register map was
+  cross-checked against mainline Linux's AXP717 support by Andre
+  Przywara and the Linux contributors (AXP2202 is the BSP name for the
+  same chip).
 - **[Magisk](https://github.com/topjohnwu/Magisk)**, **topjohnwu**, and Magisk
   contributors — official root implementation downloaded from its upstream
   release and checksum-verified during the build; it is not committed here.
