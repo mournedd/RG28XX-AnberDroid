@@ -9,7 +9,7 @@
  	int mem_cache_flag[SUNXI_FB_MAX];
  
  	int blank[3];
-@@ -912,6 +914,7 @@ int bsp_disp_get_vsync_timestamp(int disp, int64_t *timestamp)
+@@ -912,49 +914,77 @@ int bsp_disp_get_vsync_timestamp(int disp, int64_t *timestamp)
  {
  	unsigned long flags;
  	ktime_t time;
@@ -83,3 +83,15 @@
  
  	ts = ktime_to_ns(time);
  	if ((cur_line >= 0) && (period > 0) && (start_delay >= 0) &&
+ 	    (total_lines > 0) && (cur_line != start_delay)) {
+ 		if (cur_line < start_delay) {
+ 			tmp = (start_delay - cur_line) * period;
+ 			do_div(tmp, total_lines);
+ 			ts += tmp;
+ 		} else {
+ 			tmp = (cur_line - start_delay) * period;
+ 			do_div(tmp, total_lines);
+ 			ts -= tmp;
+ 		}
+ 	}
+ 	*timestamp = ts;
