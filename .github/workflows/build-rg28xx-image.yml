@@ -74,7 +74,7 @@ jobs:
           retention-days: 14
 
   build:
-    name: Build native-layout Android image with experimental Magisk patch
+    name: Build native-layout Android image (alpha.7, stock boot)
     needs: kernel
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -84,12 +84,9 @@ jobs:
       STOCK_IMAGE_URL: https://github.com/pvaibhav/BaseOS/releases/download/v1.5.4/baseos-rg28xx-1.5.4.img.zip
       STOCK_IMAGE_SHA256: da3cb4309ac77278dcda9978d713c9d239c0bb94b13cb2b4d4c325861a7a4aea
       STOCK_IMAGE_BYTES: 1498415104
-      MAGISK_URL: https://github.com/topjohnwu/Magisk/releases/download/v31.1/Magisk-v31.1.apk
-      MAGISK_SHA256: 89cefac0a318afa39fb3880c45c87b036c05bc1ebf02a7a715b7f8d7c26ac6e7
-      MAGISK_VERSION: v31.1
-      OUTPUT_NAME: RG28XX-Andr36oid-Android11-port-v6
-      RELEASE_TAG: v1.0.0-alpha.6
-      RELEASE_TITLE: RG28XX Andr36oid Android 11 Port v6 (Display, GPU, Audio Bring-up Test)
+      OUTPUT_NAME: RG28XX-Andr36oid-Android11-port-v7
+      RELEASE_TAG: v1.0.0-alpha.7
+      RELEASE_TITLE: RG28XX Andr36oid Android 11 Port v7 (Alpha.7 Display/Power Bring-up)
 
     steps:
       - name: Check out port source
@@ -126,14 +123,14 @@ jobs:
         run: |
           python3 -m unittest discover -s tests -v
           python3 scripts/rg28xx_image.py validate-tree
-          bash -n scripts/build_rg28xx_port.sh scripts/build_rg28xx_kernel.sh scripts/patch_magisk_boot.sh
+          bash -n scripts/build_rg28xx_port.sh scripts/build_rg28xx_kernel.sh
 
       - name: Build and lint RG28XX Home
         run: |
           gradle -p launcher --no-daemon :app:assembleDebug :app:lintDebug
           test -s launcher/app/build/outputs/apk/debug/app-debug.apk
 
-      - name: Download and verify image inputs and Magisk
+      - name: Download and verify image inputs
         run: |
           mkdir -p dist
           curl --fail --show-error --silent --location --retry 3 --retry-all-errors \
@@ -149,17 +146,11 @@ jobs:
           rm work/rg28xx-stock.img.zip
           test "$(stat -c %s work/rg28xx-stock.img)" = "$STOCK_IMAGE_BYTES"
 
-          curl --fail --show-error --silent --location --retry 3 --retry-all-errors \
-            "$MAGISK_URL" --output work/Magisk.apk
-          printf '%s  %s\n' "$MAGISK_SHA256" work/Magisk.apk | \
-            sha256sum --check --strict
 
       - name: Build flashable RG28XX image
         run: |
           sudo scripts/build_rg28xx_port.sh \
             --launcher-apk launcher/app/build/outputs/apk/debug/app-debug.apk \
-            --magisk-apk work/Magisk.apk \
-            --magisk-version "$MAGISK_VERSION" \
             --kernel-image work/kernel/rg28xx-kernel.img.gz \
             --kernel-dtb work/kernel/rg28xx.dtb \
             --mali-module work/kernel/mali_kbase.ko \
@@ -172,13 +163,11 @@ jobs:
         run: |
           (cd dist && sha256sum --check "${OUTPUT_NAME}.img.gz.sha256")
           (cd dist && sha256sum --check "${OUTPUT_NAME}.stock-boot.img.sha256")
-          (cd dist && sha256sum --check "${OUTPUT_NAME}.magisk-boot.img.sha256")
           python3 -m json.tool "dist/${OUTPUT_NAME}.manifest.json" >/dev/null
           python3 scripts/validate_verification_report.py \
             "dist/${OUTPUT_NAME}.verification.json"
           test -s "dist/${OUTPUT_NAME}.img.gz"
           test -s "dist/${OUTPUT_NAME}.stock-boot.img"
-          test -s "dist/${OUTPUT_NAME}.magisk-boot.img"
           raw_bytes="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["raw_image_bytes"])' "dist/${OUTPUT_NAME}.manifest.json")"
           # The inherited native startup validator requires the complete V43
           # layout, including the original backup GPT at LBA 23,635,967.
@@ -197,24 +186,3 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
-
-      - name: Publish experimental prerelease
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 scripts/validate_verification_report.py \
-            "dist/${OUTPUT_NAME}.verification.json"
-          assets=(dist/*)
-          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            git tag --force "$RELEASE_TAG" "$GITHUB_SHA"
-            git push --force origin "refs/tags/${RELEASE_TAG}"
-            gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-              --target "$GITHUB_SHA" --title "$RELEASE_TITLE" \
-              --notes-file RELEASE_NOTES.md --prerelease --latest=false
-            gh release upload "$RELEASE_TAG" "${assets[@]}" \
-              --repo "$GITHUB_REPOSITORY" --clobber
-          else
-            gh release create "$RELEASE_TAG" "${assets[@]}" \
-              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-              --title "$RELEASE_TITLE" --notes-file RELEASE_NOTES.md --prerelease
-          fi
