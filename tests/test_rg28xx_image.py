@@ -362,14 +362,15 @@ class LayoutAndPatchTests(unittest.TestCase):
             self.assertEqual(data["output_sha256"], hashlib.sha256(b"result-image").hexdigest())
             self.assertEqual(data["stock_boot_image"], stock_boot.name)
             self.assertEqual(data["stock_boot_sha256"], hashlib.sha256(b"stock-boot").hexdigest())
-            self.assertTrue(data["magisk_patchable_boot"])
+            self.assertEqual(data["root"], "none-stock-boot")
+            self.assertNotIn("magisk_boot_image", data)
 
     def test_extract_and_replace_boot_partition(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             image_path = root / "layout.img"
             extracted = root / "stock-boot.img"
-            patched_path = root / "magisk-patched.img"
+            patched_path = root / "replacement-boot.img"
             self.write_gpt(image_path)
 
             original, _ = BootImageTests().make_boot_image()
@@ -383,7 +384,7 @@ class LayoutAndPatchTests(unittest.TestCase):
             self.assertEqual(extracted.read_bytes(), original_partition)
 
             patched = port.BootImage(original)
-            patched.dtb = b"magisk-compatible-rg28xx-dtb"
+            patched.dtb = b"replacement-rg28xx-dtb"
             patched_partition = patched.build(port.BOOT_SIZE)
             patched_path.write_bytes(patched_partition)
             replace_args = type(
@@ -416,18 +417,20 @@ class LayoutAndPatchTests(unittest.TestCase):
             workflow,
         )
 
-    def test_workflow_publishes_overwritable_prerelease(self) -> None:
+    def test_workflow_is_artifact_only_for_alpha7(self) -> None:
         workflow = (REPO_ROOT / ".github/workflows/build-rg28xx-image.yml").read_text(
             encoding="utf-8"
         )
-        self.assertIn("contents: write", workflow)
-        self.assertIn("RELEASE_TAG: v1.0.0-alpha.6", workflow)
+        # Alpha.7: no in-place release replacement (alpha.6 review blocker
+        # B4). The workflow uploads a run artifact only; publishing a
+        # release is a separate, deliberate step.
+        self.assertIn("RELEASE_TAG: v1.0.0-alpha.7", workflow)
         self.assertIn("baseos-rg28xx-1.5.4.img.zip", workflow)
         self.assertNotIn("inputs.use_donor_kernel", workflow)
-        self.assertIn('git push --force origin "refs/tags/${RELEASE_TAG}"', workflow)
-        self.assertIn('gh release upload "$RELEASE_TAG" "${assets[@]}"', workflow)
-        self.assertIn("--clobber", workflow)
-        self.assertIn("--prerelease", workflow)
+        self.assertNotIn("git push --force", workflow)
+        self.assertNotIn("gh release upload", workflow)
+        self.assertNotIn("--clobber", workflow)
+        self.assertNotIn("gh release create", workflow)
 
     def test_workflow_builds_launcher_and_publishes_recovery_assets(self) -> None:
         workflow = (REPO_ROOT / ".github/workflows/build-rg28xx-image.yml").read_text(
@@ -436,8 +439,7 @@ class LayoutAndPatchTests(unittest.TestCase):
         self.assertIn(":app:assembleDebug :app:lintDebug", workflow)
         self.assertIn("--launcher-apk launcher/app/build/outputs/apk/debug/app-debug.apk", workflow)
         self.assertIn('${OUTPUT_NAME}.stock-boot.img.sha256', workflow)
-        self.assertIn('${OUTPUT_NAME}.magisk-boot.img.sha256', workflow)
-        self.assertIn('assets=(dist/*)', workflow)
+        self.assertNotIn("magisk", workflow.lower())
 
     def test_workflow_builds_kernel_dtb_and_mali_from_pinned_sources(self) -> None:
         workflow = (REPO_ROOT / ".github/workflows/build-rg28xx-image.yml").read_text(
@@ -449,7 +451,7 @@ class LayoutAndPatchTests(unittest.TestCase):
         self.assertIn("--kernel-image work/kernel/rg28xx-kernel.img.gz", workflow)
         self.assertIn("--kernel-dtb work/kernel/rg28xx.dtb", workflow)
         self.assertIn("--mali-module work/kernel/mali_kbase.ko", workflow)
-        self.assertIn("Magisk-v31.1.apk", workflow)
+        self.assertNotIn("magisk", workflow.lower())
         self.assertIn("12101615616", workflow)
         kernel_builder = (REPO_ROOT / "scripts/build_rg28xx_kernel.sh").read_text(
             encoding="utf-8"
@@ -493,7 +495,7 @@ class LayoutAndPatchTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("<queries>", manifest)
         self.assertIn("android.intent.category.LAUNCHER", manifest)
-        self.assertIn("com.topjohnwu.magisk", manifest)
+        self.assertNotIn("com.topjohnwu.magisk", manifest)
         self.assertNotIn("QUERY_ALL_PACKAGES", manifest)
 
     def test_rg28xx_performance_profile_is_guarded_and_hardware_specific(self) -> None:
@@ -566,6 +568,32 @@ class HardwareFixTests(unittest.TestCase):
         self.assertNotIn("ktime_to_ns(ktime_get())", patch)
         self.assertNotIn("ret = bsp_disp_vsync_event_enable(0, true)", patch)
 
+    def test_alpha7_vsync_consumes_each_timestamp_once(self) -> None:
+        # Alpha.6 hardware logcat: 835 "Ignoring duplicate VSYNC event"
+        # lines because patch 0003 returned a non-consuming snapshot.
+        # Patch 0007 consumes one ring-buffer entry per call.
+        patch = (REPO_ROOT / "kernel/patches/0007-allwinner-vsync-queue-consume.patch").read_text()
+        self.assertIn("vsync_ioctl_tail", patch)
+        self.assertIn("g_fbi.vsync_timestamp[disp][idx]", patch)
+        self.assertIn("msleep(1)", patch)
+
+    def test_alpha7_stock_panel_timings_and_no_magisk(self) -> None:
+        builder = (REPO_ROOT / "scripts/build_rg28xx_kernel.sh").read_text()
+        # Stock/Knulli timings restored: patch 0002 (66/606/frm=1) is gone
+        # and the build asserts the stock values in the compiled DTB.
+        self.assertFalse((REPO_ROOT / "kernel/patches/0002-rg28xx-stock-panel-timing.patch").exists())
+        self.assertIn('"lcd_hbp": 0x38', builder)
+        self.assertIn('"lcd_ht": 0x24a', builder)
+        self.assertIn('"lcd_frm": 0', builder)
+        self.assertIn("8ff9e635990693722180e0f04bcbca9bbb71fbbdc6d0d555f5dc8183c4aba813", builder)
+        self.assertIn("x-powers,axp2202", builder)
+        # Magisk is fully removed from the build path.
+        self.assertFalse((REPO_ROOT / "scripts/patch_magisk_boot.sh").exists())
+        port_builder = (REPO_ROOT / "scripts/build_rg28xx_port.sh").read_text()
+        self.assertNotIn("--magisk-apk", port_builder)
+        self.assertNotIn("patch_magisk_boot", port_builder)
+        self.assertIn("apply_keymint_fix.py", port_builder)
+
     def test_audio_bindings_and_cma_error_paths_are_present(self) -> None:
         dts_patch = (REPO_ROOT / "kernel/patches/0004-rg28xx-legacy-audio-bindings.patch").read_text()
         for marker in ("gpio-spk", "sunxi,cpudai-controller", "sunxi,audio-codec", "sndcodec"):
@@ -578,13 +606,10 @@ class HardwareFixTests(unittest.TestCase):
         self.assertIn("return -ENOMEM;", ion_patch)
         self.assertNotIn("+return ION_CMA_ALLOCATE_FAILED;", ion_patch)
 
-    def test_magisk_uses_kernel_devname_and_preserves_native_handoff(self) -> None:
-        script = (REPO_ROOT / "scripts/patch_magisk_boot.sh").read_text()
-        self.assertIn("PREINITDEVICE=mmcblk0p8", script)
-        self.assertNotIn("PREINITDEVICE=userdata", script)
-        self.assertIn("LEGACYSAR=false", script)
-        self.assertIn("grep -Fxq 'PREINITDEVICE=mmcblk0p8' config", script)
-        self.assertIn("grep -Fxq 'RECOVERYMODE=false' config", script)
+    def test_keymint_fix_script_disables_donor_service(self) -> None:
+        script = (REPO_ROOT / "scripts/apply_keymint_fix.py").read_text()
+        self.assertIn("vendor.keymint-default", script)
+        self.assertIn("disabled", script)
 
     def test_storage_idempotence_uses_superblock_not_stale_probe(self) -> None:
         script = (REPO_ROOT / "devices/rg28xx/vendor/bin/rg28xx-grow-storage.sh").read_text()
@@ -656,3 +681,4 @@ class HardwareFixTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
