@@ -13,10 +13,17 @@ DTB copies, and the matching Mali module must be supplied by the source build.
 Alpha.7: no Magisk. The image ships the stock (source-built) boot image only;
 see MAGISK.md. It preserves
 the complete V43 GPT and 8 GiB userdata partition required by native startup.
+
+With --compact-userdata-mib MIB (512-8192, multiple of 32) the build instead
+produces the opt-in compact variant described in COMPACT.md: the native
+handoff's userdata minimum is patched to match, userdata is shrunk to MIB,
+and the GPT ends at the compacted userdata. Compact images still require a
+physical card of at least 12 GB.
 EOF
 }
 
 USE_DONOR_KERNEL=0
+COMPACT_USERDATA_MIB=
 LAUNCHER_APK=
 KERNEL_IMAGE=
 KERNEL_DTB=
@@ -26,6 +33,11 @@ while [ "$#" -gt 0 ]; do
         --use-donor-kernel)
             USE_DONOR_KERNEL=1
             shift
+            ;;
+        --compact-userdata-mib)
+            [ "$#" -ge 2 ] || { echo "ERROR: --compact-userdata-mib requires a size in MiB" >&2; exit 2; }
+            COMPACT_USERDATA_MIB="$2"
+            shift 2
             ;;
         --launcher-apk)
             [ "$#" -ge 2 ] || { echo "ERROR: --launcher-apk requires a path" >&2; exit 2; }
@@ -104,6 +116,19 @@ fi
 if [ -z "$MALI_MODULE" ] || [ ! -f "$MALI_MODULE" ]; then
     echo "ERROR: the matching source-built Mali module is required via --mali-module" >&2
     exit 2
+fi
+if [ -n "$COMPACT_USERDATA_MIB" ]; then
+    case "$COMPACT_USERDATA_MIB" in
+        ''|*[!0-9]*)
+            echo "ERROR: --compact-userdata-mib must be a whole number of MiB" >&2
+            exit 2
+            ;;
+    esac
+    if [ "$COMPACT_USERDATA_MIB" -lt 512 ] || [ "$COMPACT_USERDATA_MIB" -gt 8192 ] \
+        || [ $((COMPACT_USERDATA_MIB % 32)) -ne 0 ]; then
+        echo "ERROR: --compact-userdata-mib must be a multiple of 32 between 512 and 8192" >&2
+        exit 2
+    fi
 fi
 if [ ! -f "$BOOTLOGO" ]; then
     echo "ERROR: custom RG28XX boot logo is missing: $BOOTLOGO" >&2
@@ -221,6 +246,16 @@ else
     if [ "$USE_DONOR_KERNEL" = 1 ]; then PREPARE_ARGS+=(--use-donor-kernel); fi
 fi
 python3 "$SCRIPT_DIR/rg28xx_image.py" "${PREPARE_ARGS[@]}" >/dev/null
+
+if [ -n "$COMPACT_USERDATA_MIB" ]; then
+    echo "[3b/9] Patching the native handoff for a ${COMPACT_USERDATA_MIB} MiB userdata (compact variant, see COMPACT.md)"
+    python3 "$SCRIPT_DIR/rg28xx_image.py" extract-boot "$RAW" "$WORK/boot-before-compact.img" >/dev/null
+    python3 "$SCRIPT_DIR/rg28xx_image.py" patch-compact-boot \
+        "$WORK/boot-before-compact.img" "$WORK/boot-compact.img" \
+        --min-userdata-mib "$COMPACT_USERDATA_MIB" \
+        --manifest "$BOARD_MANIFEST" >/dev/null
+    python3 "$SCRIPT_DIR/rg28xx_image.py" replace-boot "$RAW" "$WORK/boot-compact.img" >/dev/null
+fi
 
 echo "[4/9] Mounting Android system, vendor, and product"
 mkdir -p "$MNT_SYSTEM" "$MNT_VENDOR" "$MNT_PRODUCT"
@@ -362,12 +397,29 @@ BOOT_OUTPUT_NAME="$(basename "$BOOT_OUTPUT")"
 BOOT_CHECKSUM_CREATED=1
 
 
-echo "[7/9] Validating the full native startup layout"
+if [ -n "$COMPACT_USERDATA_MIB" ]; then
+    echo "[7/9] Shrinking userdata and validating the compact layout for the patched native handoff"
+else
+    echo "[7/9] Validating the full native startup layout"
+fi
 LOOP_USERDATA="$(losetup --find --show --offset 3510632448 --sizelimit 8589934592 "$RAW")"
 check_ext4 "$LOOP_USERDATA"
+if [ -n "$COMPACT_USERDATA_MIB" ]; then
+    resize2fs "$LOOP_USERDATA" "${COMPACT_USERDATA_MIB}M"
+    check_ext4 "$LOOP_USERDATA"
+fi
 losetup -d "$LOOP_USERDATA"; LOOP_USERDATA=
-python3 "$SCRIPT_DIR/rg28xx_image.py" record-full-layout "$RAW" \
-    --manifest "$BOARD_MANIFEST" >/dev/null
+VERIFY_COMPACT_ARGS=()
+if [ -n "$COMPACT_USERDATA_MIB" ]; then
+    python3 "$SCRIPT_DIR/rg28xx_image.py" compact-userdata "$RAW" \
+        --size-mib "$COMPACT_USERDATA_MIB" --manifest "$BOARD_MANIFEST" >/dev/null
+    python3 "$SCRIPT_DIR/rg28xx_image.py" record-compact-layout "$RAW" \
+        --manifest "$BOARD_MANIFEST" >/dev/null
+    VERIFY_COMPACT_ARGS=(--allow-compact-userdata)
+else
+    python3 "$SCRIPT_DIR/rg28xx_image.py" record-full-layout "$RAW" \
+        --manifest "$BOARD_MANIFEST" >/dev/null
+fi
 python3 "$SCRIPT_DIR/verify_rg28xx_image.py" \
     --image "$RAW" \
     --kernel-image "$KERNEL_IMAGE" \
@@ -375,7 +427,7 @@ python3 "$SCRIPT_DIR/verify_rg28xx_image.py" \
     --mali-module "$MALI_MODULE" \
     --repo-root "$REPO_ROOT" \
     --work-dir "$RAW_VERIFY" \
-    --output "$VERIFICATION_PARTIAL" >/dev/null
+    --output "$VERIFICATION_PARTIAL" "${VERIFY_COMPACT_ARGS[@]}" >/dev/null
 python3 "$SCRIPT_DIR/validate_verification_report.py" "$VERIFICATION_PARTIAL"
 mv "$VERIFICATION_PARTIAL" "$VERIFICATION_OUTPUT"
 

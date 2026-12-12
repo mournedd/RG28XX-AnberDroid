@@ -26,6 +26,7 @@ from rg28xx_image import (
     BootImage,
     PortError,
     SunxiPackage,
+    record_compact_layout,
     record_full_layout,
     verify_android_layout,
 )
@@ -94,8 +95,15 @@ def verify_image(
     mali_module: Path,
     repo_root: Path,
     work_dir: Path,
+    allow_compact_userdata: bool = False,
 ) -> dict[str, object]:
-    if image.stat().st_size != EXPECTED_RAW_BYTES:
+    if allow_compact_userdata:
+        if image.stat().st_size >= EXPECTED_RAW_BYTES:
+            raise PortError(
+                "compact verification expects an image smaller than the full "
+                f"{EXPECTED_RAW_BYTES}-byte layout, found {image.stat().st_size}"
+            )
+    elif image.stat().st_size != EXPECTED_RAW_BYTES:
         raise PortError(f"unexpected raw image size: {image.stat().st_size}")
     source_kernel = kernel_image.read_bytes()
     try:
@@ -110,7 +118,7 @@ def verify_image(
         raise PortError("empty source-built Mali module")
 
     with image.open("rb") as stream:
-        verify_android_layout(stream)
+        verify_android_layout(stream, allow_compact_userdata=allow_compact_userdata)
         stream.seek(BOOT_OFFSET)
         boot = BootImage(stream.read(BOOT_SIZE))
         stream.seek(BOOT_PACKAGE_OFFSET)
@@ -182,7 +190,11 @@ def verify_image(
         if required not in properties.splitlines():
             raise PortError(f"finished vendor property missing: {required}")
 
-    mount_report = record_full_layout(image)
+    mount_report = (
+        record_compact_layout(image)
+        if allow_compact_userdata
+        else record_full_layout(image)
+    )
     mount_report.update(
         {
             "status": "PASS",
@@ -207,6 +219,12 @@ def main() -> int:
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--work-dir", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument(
+        "--allow-compact-userdata",
+        action="store_true",
+        help="verify a compact image built with --compact-userdata-mib "
+        "(patched native handoff, smaller userdata at the end of the image)",
+    )
     args = parser.parse_args()
     try:
         result = verify_image(
@@ -216,6 +234,7 @@ def main() -> int:
             args.mali_module,
             args.repo_root.resolve(),
             args.work_dir,
+            allow_compact_userdata=args.allow_compact_userdata,
         )
     except (OSError, PortError, subprocess.CalledProcessError) as error:
         parser.exit(2, f"ERROR: {error}\n")

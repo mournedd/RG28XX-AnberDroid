@@ -548,6 +548,319 @@ def record_full_layout(image_path: Path) -> dict[str, object]:
     }
 
 
+# ---------------------------------------------------------------------------
+# Compact-layout support (Option 3). The Andr36oid native handoff /init
+# validates the SD card layout before Android starts; its userdata range
+# check requires userdata to span at least 8 GiB, which is the one check a
+# compact GPT cannot pass. The threshold is a single MOVN immediate inside
+# /init. The functions below patch exactly that immediate -- anchored by the
+# surrounding instruction words, never by a bare offset -- and repack the
+# ramdisk, so a compact image carries a native handoff whose minimum matches
+# its geometry while every other check (layout profiles, GPT/FAT CRCs,
+# userdata first LBA, card capacity) stays byte-identical. See COMPACT.md.
+# ---------------------------------------------------------------------------
+
+#: Instruction words around the native handoff's userdata minimum, in
+#: program order. The threshold word itself is None: only its imm16 field
+#: (bits 20:5) may differ, and it is validated separately.
+NATIVE_INIT_MIN_USERDATA_ANCHOR = (
+    0x10F7D94B,  # adr x11, expectation tables
+    0xF942D26A,  # ldr x10, [x19, #0x5a0]  (userdata first LBA)
+    0xF8695969,  # ldr x9, [x11, w9, uxtw #3]  (expected first LBA)
+    0x2A1F03E0,  # mov w0, wzr
+    0xEB09015F,  # cmp x10, x9
+    0x54FFFE81,  # b.ne fail
+    0xF942D669,  # ldr x9, [x19, #0x5a8]  (userdata last LBA)
+    None,  # movn w11, #imm16, lsl #16  (minimum span threshold, sectors - 1)
+    0x8B0B014A,  # add x10, x10, x11
+    0xEB0A013F,  # cmp x9, x10
+    0x54FFFDE3,  # b.lo fail
+    0xEB08013F,  # cmp x9, x8
+    0x54FFFDA8,  # b.hi fail
+)
+NATIVE_INIT_MOVN_WORD = 0x12BFE00B  # movn w11, #0xff00, lsl #16 -> 0xffffff
+NATIVE_INIT_MOVN_IMM_MASK = 0xFFFF << 5
+NATIVE_INIT_STOCK_THRESHOLD = 0xFFFFFF  # (8 GiB in sectors) - 1
+
+
+def _decode_movn_threshold(word: int) -> int:
+    """Decode a ``movn w11, #imm16, lsl #16`` word to its 32-bit value."""
+    if word & ~NATIVE_INIT_MOVN_IMM_MASK != NATIVE_INIT_MOVN_WORD & ~NATIVE_INIT_MOVN_IMM_MASK:
+        raise PortError(f"not the native handoff threshold instruction: {word:#010x}")
+    imm16 = (word >> 5) & 0xFFFF
+    return (~(imm16 << 16)) & 0xFFFFFFFF
+
+
+def _encode_movn_threshold(threshold: int) -> int:
+    """Encode a threshold as the imm16 field of the MOVN threshold word.
+
+    The MOVN form can only express thresholds whose low 16 bits are all set
+    and whose value fits in 24 bits, i.e. minimum sizes that are a multiple
+    of 32 MiB up to 8 GiB.
+    """
+    if threshold > NATIVE_INIT_STOCK_THRESHOLD or threshold & 0xFFFF != 0xFFFF:
+        raise PortError(
+            f"userdata minimum of {threshold + 1} sectors cannot be encoded "
+            "in the native handoff threshold instruction; use a multiple "
+            "of 32 MiB up to 8 GiB"
+        )
+    imm16 = ((~threshold) >> 16) & 0xFFFF
+    word = (NATIVE_INIT_MOVN_WORD & ~NATIVE_INIT_MOVN_IMM_MASK) | (imm16 << 5)
+    if _decode_movn_threshold(word) != threshold:
+        raise PortError("internal error encoding the native handoff threshold")
+    return word
+
+
+def patch_native_init(init_data: bytes, min_userdata_bytes: int) -> tuple[bytes, dict[str, object]]:
+    """Lower the native handoff's minimum userdata span in an /init binary.
+
+    The patch is located by the surrounding instruction-word anchor and is
+    refused unless the anchor matches exactly once, the stock 8 GiB
+    threshold is present, and the result differs from the input in only the
+    threshold instruction's imm16 field.
+    """
+    if min_userdata_bytes % SECTOR_SIZE or min_userdata_bytes < MIN_USERDATA_BYTES:
+        raise PortError(
+            "native handoff userdata minimum must be sector-aligned and at "
+            f"least {MIN_USERDATA_BYTES} bytes"
+        )
+    threshold = min_userdata_bytes // SECTOR_SIZE - 1
+    new_word = _encode_movn_threshold(threshold)
+
+    words = struct.unpack(f"<{len(init_data) // 4}I", init_data[: len(init_data) // 4 * 4])
+    matches: list[int] = []
+    anchor_len = len(NATIVE_INIT_MIN_USERDATA_ANCHOR)
+    for index in range(len(words) - anchor_len + 1):
+        window = words[index : index + anchor_len]
+        if all(
+            expected is None or actual == expected
+            for actual, expected in zip(window, NATIVE_INIT_MIN_USERDATA_ANCHOR)
+        ):
+            matches.append(index)
+    if len(matches) != 1:
+        raise PortError(
+            "native handoff userdata range check not found exactly once "
+            f"in /init (found {len(matches)}); refusing to patch"
+        )
+    word_index = matches[0] + NATIVE_INIT_MIN_USERDATA_ANCHOR.index(None)
+    old_word = words[word_index]
+    old_threshold = _decode_movn_threshold(old_word)
+    if old_threshold != NATIVE_INIT_STOCK_THRESHOLD:
+        raise PortError(
+            "native handoff threshold is not the stock 8 GiB minimum "
+            f"(found span {old_threshold + 1} sectors); refusing to patch"
+        )
+
+    patched = bytearray(init_data)
+    struct.pack_into("<I", patched, word_index * 4, new_word)
+    if _decode_movn_threshold(new_word) != threshold:
+        raise PortError("patched native handoff threshold does not decode back")
+    changed = [i for i, (a, b) in enumerate(zip(init_data, patched)) if a != b]
+    word_start = word_index * 4
+    if changed and (min(changed) < word_start or max(changed) >= word_start + 4):
+        raise PortError("native handoff patch changed bytes outside the threshold word")
+    if not changed and new_word != old_word:
+        raise PortError("native handoff patch produced no change")
+    return bytes(patched), {
+        "native_init_threshold_word_offset": word_start,
+        "native_init_threshold_old": old_threshold,
+        "native_init_threshold_new": threshold,
+        "native_init_min_userdata_bytes": min_userdata_bytes,
+        "native_init_sha256_before": sha256_bytes(init_data),
+        "native_init_sha256_after": sha256_bytes(bytes(patched)),
+    }
+
+
+def parse_newc(data: bytes) -> list[dict[str, object]]:
+    """Parse a newc cpio archive, preserving every header field."""
+    entries: list[dict[str, object]] = []
+    offset = 0
+    while True:
+        if offset + 110 > len(data) or data[offset : offset + 6] != b"070701":
+            raise PortError(f"invalid newc cpio header at offset {offset}")
+        fields = [
+            int(data[offset + 6 + i * 8 : offset + 14 + i * 8], 16) for i in range(13)
+        ]
+        (
+            ino,
+            mode,
+            uid,
+            gid,
+            nlink,
+            mtime,
+            filesize,
+            devmajor,
+            devminor,
+            rdevmajor,
+            rdevminor,
+            namesize,
+            check,
+        ) = fields
+        if namesize < 1:
+            raise PortError("newc cpio entry has no name")
+        name_start = offset + 110
+        name = data[name_start : name_start + namesize - 1].decode("utf-8", "strict")
+        body_start = offset + align(110 + namesize, 4)
+        body_end = body_start + filesize
+        if body_end > len(data):
+            raise PortError(f"newc cpio entry {name!r} is truncated")
+        entries.append(
+            {
+                "name": name,
+                "ino": ino,
+                "mode": mode,
+                "uid": uid,
+                "gid": gid,
+                "nlink": nlink,
+                "mtime": mtime,
+                "devmajor": devmajor,
+                "devminor": devminor,
+                "rdevmajor": rdevmajor,
+                "rdevminor": rdevminor,
+                "check": check,
+                "body": bytes(data[body_start:body_end]),
+            }
+        )
+        offset = body_start + align(filesize, 4)
+        if name == "TRAILER!!!":
+            break
+    if data[offset:].strip(b"\0"):
+        raise PortError("unexpected non-zero data after the newc cpio trailer")
+    return entries
+
+
+def build_newc(entries: list[dict[str, object]]) -> bytes:
+    """Rebuild a newc cpio archive from parse_newc entries, field-faithful."""
+    output = bytearray()
+    for entry in entries:
+        name = str(entry["name"]).encode("utf-8")
+        body = bytes(entry["body"])  # type: ignore[arg-type]
+        fields = [
+            int(entry["ino"]),  # type: ignore[arg-type]
+            int(entry["mode"]),  # type: ignore[arg-type]
+            int(entry["uid"]),  # type: ignore[arg-type]
+            int(entry["gid"]),  # type: ignore[arg-type]
+            int(entry["nlink"]),  # type: ignore[arg-type]
+            int(entry["mtime"]),  # type: ignore[arg-type]
+            len(body),
+            int(entry["devmajor"]),  # type: ignore[arg-type]
+            int(entry["devminor"]),  # type: ignore[arg-type]
+            int(entry["rdevmajor"]),  # type: ignore[arg-type]
+            int(entry["rdevminor"]),  # type: ignore[arg-type]
+            len(name) + 1,
+            int(entry["check"]),  # type: ignore[arg-type]
+        ]
+        output.extend(b"070701")
+        for value in fields:
+            output.extend(f"{value:08x}".encode("ascii"))
+        output.extend(name + b"\0")
+        output.extend(bytes(align(len(output), 4) - len(output)))
+        output.extend(body)
+        output.extend(bytes(align(len(output), 4) - len(output)))
+    return bytes(output)
+
+
+def patch_compact_boot(
+    boot_data: bytes, min_userdata_bytes: int
+) -> tuple[bytes, dict[str, object]]:
+    """Patch the native handoff /init inside an Android boot image.
+
+    Only the /init entry of the ramdisk cpio changes, and only in the two
+    imm16 bytes of its userdata-minimum instruction; the ramdisk keeps its
+    original declared size (zero padding after the gzip member) and the boot
+    image ID is regenerated by BootImage.build().
+    """
+    boot = BootImage(boot_data)
+    ramdisk = boot.ramdisk
+    decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    cpio_data = decompressor.decompress(ramdisk)
+    if not decompressor.eof:
+        raise PortError("ramdisk gzip member is truncated")
+    padding = ramdisk[len(ramdisk) - len(decompressor.unused_data) :]
+    if padding.strip(b"\0"):
+        raise PortError("unexpected non-zero data after the ramdisk gzip member")
+
+    entries = parse_newc(cpio_data)
+    init_entries = [entry for entry in entries if entry["name"] == "init"]
+    if len(init_entries) != 1:
+        raise PortError(
+            f"ramdisk must contain exactly one /init entry, found {len(init_entries)}"
+        )
+    init_entry = init_entries[0]
+    if int(init_entry["mode"]) & 0o170000 != 0o100000:  # type: ignore[arg-type]
+        raise PortError("ramdisk /init is not a regular file")
+    patched_init, report = patch_native_init(
+        bytes(init_entry["body"]), min_userdata_bytes  # type: ignore[arg-type]
+    )
+    init_entry["body"] = patched_init
+
+    new_cpio = build_newc(entries)
+    reparsed = parse_newc(new_cpio)
+    if len(reparsed) != len(entries):
+        raise PortError("rebuilt ramdisk cpio changed its entry count")
+    for before, after in zip(entries, reparsed):
+        for key in before:
+            if key == "body" and before["name"] == "init":
+                continue
+            if before[key] != after[key]:
+                raise PortError(f"rebuilt ramdisk cpio changed entry field {key!r}")
+
+    new_gzip = gzip.compress(new_cpio, compresslevel=9, mtime=0)
+    if len(new_gzip) > len(ramdisk):
+        raise PortError("patched ramdisk gzip exceeds the original ramdisk size")
+    boot.ramdisk = new_gzip + bytes(len(ramdisk) - len(new_gzip))
+    new_boot = boot.build()
+    check = BootImage(new_boot)
+    if check.kernel != boot.kernel or check.dtb != boot.dtb:
+        raise PortError("patched boot image changed its kernel or DTB")
+    report.update(
+        {
+            "ramdisk_bytes": len(ramdisk),
+            "ramdisk_sha256_before": sha256_bytes(ramdisk),
+            "ramdisk_sha256_after": sha256_bytes(boot.ramdisk),
+            "boot_sha256_after": sha256_bytes(new_boot),
+        }
+    )
+    return new_boot, report
+
+
+def record_compact_layout(image_path: Path) -> dict[str, object]:
+    """Validate and describe a compact image for the patched native handoff."""
+    raw_image_bytes = image_path.stat().st_size
+    with image_path.open("rb") as image:
+        partitions = verify_android_layout(image, allow_compact_userdata=True)
+        filesystem_bytes = ext4_filesystem_bytes(image, EXPECTED_PARTITIONS[-1][1])
+        image.seek(SECTOR_SIZE)
+        primary = image.read(SECTOR_SIZE)
+        if len(primary) != SECTOR_SIZE or primary[:8] != b"EFI PART":
+            raise PortError("missing primary GPT header")
+        backup_gpt_lba = struct.unpack_from("<Q", primary, 32)[0]
+        if backup_gpt_lba != raw_image_bytes // SECTOR_SIZE - 1:
+            raise PortError(
+                "compact image backup GPT is not at the end of the image: "
+                f"LBA {backup_gpt_lba}, image has {raw_image_bytes} bytes"
+            )
+        image.seek(backup_gpt_lba * SECTOR_SIZE)
+        backup = bytearray(image.read(SECTOR_SIZE))
+        if len(backup) != SECTOR_SIZE or backup[:8] != b"EFI PART":
+            raise PortError("compact image backup GPT header is missing")
+        stored_crc = struct.unpack_from("<I", backup, 16)[0]
+        struct.pack_into("<I", backup, 16, 0)
+        header_size = struct.unpack_from("<I", backup, 12)[0]
+        if zlib.crc32(backup[:header_size]) & 0xFFFFFFFF != stored_crc:
+            raise PortError("compact image backup GPT header CRC mismatch")
+
+    return {
+        "partitions": partitions,
+        "raw_image_bytes": raw_image_bytes,
+        "userdata_partition_bytes": partitions[-1]["bytes"],
+        "userdata_filesystem_bytes": filesystem_bytes,
+        "backup_gpt_lba": backup_gpt_lba,
+        "compacted_userdata": True,
+        "startup_layout": "andr36oid-v43-native-compact-patched",
+    }
+
+
 class Fat16Image:
     """Minimal FAT16 reader/writer used for same-size boot artwork replacement."""
 
@@ -1191,6 +1504,7 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
         repo_root / "devices/rg28xx/vendor/bin/rg28xx-performance.sh",
         repo_root / "devices/rg28xx/vendor/bin/rg28xx-offline-profile.sh",
         repo_root / "devices/rg28xx/vendor/bin/rg28xx-fstrim.sh",
+        repo_root / "COMPACT.md",
         repo_root / "scripts/build_rg28xx_kernel.sh",
         repo_root / "scripts/apply_keymint_fix.py",
         repo_root / "kernel/panel/rg28xx_panel.c",
@@ -1373,6 +1687,21 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
                 f"alpha.8 AXP2202 support is incomplete in {relative}: "
                 f"{', '.join(missing_markers)}"
             )
+
+    # Compact variant (Option 3): the design/safety document must stay with
+    # the tooling that implements it.
+    compact_doc = (repo_root / "COMPACT.md").read_text(encoding="utf-8")
+    compact_markers = (
+        "STARTUP_LAYOUT_VALID",
+        "patch-compact-boot",
+        "--compact-userdata-mib",
+        "12,000,000,000",
+    )
+    missing_compact = [marker for marker in compact_markers if marker not in compact_doc]
+    if missing_compact:
+        raise PortError(
+            f"COMPACT.md is missing required content: {', '.join(missing_compact)}"
+        )
     return {"status": "PASS", "target": "Anbernic RG28XX", "files_checked": len(required)}
 
 
@@ -1438,6 +1767,27 @@ def command_replace_boot(args) -> dict[str, object]:
     }
 
 
+def command_patch_compact_boot(args) -> dict[str, object]:
+    if args.output.exists():
+        raise PortError(f"refusing to overwrite existing boot image: {args.output}")
+    boot_data = args.boot_image.read_bytes()
+    patched, result = patch_compact_boot(
+        boot_data, args.min_userdata_mib * 1024 * 1024
+    )
+    args.output.write_bytes(patched)
+    result.update(
+        {"boot_image": str(args.boot_image), "output": str(args.output)}
+    )
+    if args.manifest:
+        try:
+            manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as error:
+            raise PortError(f"invalid board manifest: {error}") from error
+        manifest.update(result)
+        args.manifest.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return result
+
+
 def command_compact_userdata(args) -> dict[str, object]:
     result = compact_userdata(args.image, args.size_mib * 1024 * 1024)
     if args.manifest:
@@ -1452,6 +1802,18 @@ def command_compact_userdata(args) -> dict[str, object]:
 
 def command_record_full_layout(args) -> dict[str, object]:
     result = record_full_layout(args.image)
+    if args.manifest:
+        try:
+            manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as error:
+            raise PortError(f"invalid board manifest: {error}") from error
+        manifest.update(result)
+        args.manifest.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return result
+
+
+def command_record_compact_layout(args) -> dict[str, object]:
+    result = record_compact_layout(args.image)
     if args.manifest:
         try:
             manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
@@ -1548,6 +1910,16 @@ def build_parser() -> argparse.ArgumentParser:
     replace_boot_parser.add_argument("boot_image", type=Path)
     replace_boot_parser.set_defaults(handler=command_replace_boot)
 
+    compact_boot_parser = subparsers.add_parser(
+        "patch-compact-boot",
+        help="lower the native handoff userdata minimum inside a boot image",
+    )
+    compact_boot_parser.add_argument("boot_image", type=Path)
+    compact_boot_parser.add_argument("output", type=Path)
+    compact_boot_parser.add_argument("--min-userdata-mib", type=int, default=2048)
+    compact_boot_parser.add_argument("--manifest", type=Path)
+    compact_boot_parser.set_defaults(handler=command_patch_compact_boot)
+
     compact_parser = subparsers.add_parser(
         "compact-userdata", help="shrink userdata GPT geometry after resize2fs"
     )
@@ -1563,6 +1935,14 @@ def build_parser() -> argparse.ArgumentParser:
     full_layout_parser.add_argument("image", type=Path)
     full_layout_parser.add_argument("--manifest", type=Path)
     full_layout_parser.set_defaults(handler=command_record_full_layout)
+
+    compact_layout_parser = subparsers.add_parser(
+        "record-compact-layout",
+        help="validate and record a compact GPT layout for the patched native handoff",
+    )
+    compact_layout_parser.add_argument("image", type=Path)
+    compact_layout_parser.add_argument("--manifest", type=Path)
+    compact_layout_parser.set_defaults(handler=command_record_compact_layout)
 
     manifest_parser = subparsers.add_parser(
         "finalize-manifest", help="add final image metadata to a board manifest"
