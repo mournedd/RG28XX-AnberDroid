@@ -48,7 +48,9 @@ install -m 0644 "$REPO_ROOT/kernel/panel/rg28xx_panel.h" "$PANEL_DIR/rg28xx_pane
 # CPUSLDO 0x9f and the DCDC voltage ranges all match. They are installed
 # over the tree's family files, the same pattern as the panel driver
 # above; patch 0008 adds the power-supply Kconfig/Makefile wiring the
-# Orange Pi tree lacks. See ALPHA8.md.
+# Orange Pi tree lacks, and patch 0009 adapts the vendored USB power
+# driver to the pinned tree's 4.9 power_supply API (that tree has no
+# POWER_SUPPLY_PROP_USB_TYPE). See ALPHA8.md.
 AXP_DIR="$REPO_ROOT/kernel/axp2202"
 install -m 0644 "$AXP_DIR/axp2101.h" "$KERNEL_SOURCE/include/linux/mfd/axp2101.h"
 install -m 0644 "$AXP_DIR/axp2101.c" "$KERNEL_SOURCE/drivers/mfd/axp2101.c"
@@ -60,6 +62,7 @@ install -m 0644 "$AXP_DIR/axp2202_charger.h" "$KERNEL_SOURCE/drivers/power/suppl
 install -m 0644 "$AXP_DIR/axp2202_usb_power.c" "$KERNEL_SOURCE/drivers/power/supply/axp2202_usb_power.c"
 install -m 0644 "$AXP_DIR/axp2202_gpio_power.c" "$KERNEL_SOURCE/drivers/power/supply/axp2202_gpio_power.c"
 patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0008-rg28xx-axp2202-power-wiring.patch"
+patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0009-rg28xx-axp2202-usb-type-4.9.patch"
 patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0001-rg28xx-panel.patch"
 patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0003-allwinner-vsync-timestamp-compat.patch"
 patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0007-allwinner-vsync-queue-consume.patch"
