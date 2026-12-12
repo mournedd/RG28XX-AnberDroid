@@ -212,7 +212,12 @@ def verify_image(
         capture_output=True,
         text=True,
     ).stdout
-    if "org.lineageos.profiles.xml" in permissions_listing:
+    # Match whole directory entries only: apply_profiles_fix.py
+    # leaves its audit backup org.lineageos.profiles.xml.orig in the
+    # same directory (inert on-device -- Android's SystemConfig only
+    # reads *.xml), and a plain substring test matches that backup
+    # name and fails every correctly fixed image (run #35).
+    if "org.lineageos.profiles.xml" in permissions_listing.split():
         raise PortError(
             "finished system still declares the org.lineageos.profiles "
             "feature (ProfileManagerService would start and crash-loop "
