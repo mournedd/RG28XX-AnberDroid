@@ -1,42 +1,24 @@
-# Magisk support
+# Magisk: removed in alpha.7
 
-Alpha.5 includes an experimental boot image patched with official Magisk v31.1.
-Alpha.4's physical log shows that Magisk aborts during normal boot with missing
-preinit userdata and an unrecognised sepolicy setup, so root is not yet claimed
-working. The workflow rejects the APK unless its SHA-256 is
-`89cefac0a318afa39fb3880c45c87b036c05bc1ebf02a7a715b7f8d7c26ac6e7`.
-No Magisk binary is stored in this source repository.
+Alpha.7 removes Magisk from the build entirely, at the user's request
+("remove magisk: not needed").
 
-Release assets:
+- The build no longer downloads, checksum-pins or patches anything with
+  Magisk. There is no `magisk-boot.img` artifact; the flashable image ships
+  the stock (source-built kernel) boot image only.
+- This also removes the alpha.4–alpha.6 boot-path failures
+  `magiskinit: Cannot find preinit mmcblk0p8, abort!` and
+  `magiskinit: Unknown sepolicy setup, abort...`.
+- Features that were root-gated are removed, not left as dead UI:
+  Recovery Center privileged actions, the RNDIS USB-networking toggle and
+  persistent Game Boost. Diagnostics that only need world-readable
+  `/proc`/`/sys` and normal Android APIs remain.
+- RG28XX Home no longer probes for `su` and no longer shows a ROOT pill.
 
-- `RG28XX-Andr36oid-Android11-port-v6.stock-boot.img` and checksum
-- `RG28XX-Andr36oid-Android11-port-v6.magisk-boot.img` and checksum
-
-## Restore or repatch a copy of the full image
-
-1. Verify the stock-boot checksum.
-2. To create a different patch, transfer the stock boot image to an Android
-   device with the official Magisk app and choose **Install → Select and Patch
-   a File**.
-3. Copy the resulting `magisk_patched-*.img` back to the computer.
-4. Decompress a copy of the RG28XX image and install the patched boot image:
-
-```sh
-gzip -dk RG28XX-Andr36oid-Android11-port-v6.img.gz
-python3 scripts/rg28xx_image.py replace-boot \
-  RG28XX-Andr36oid-Android11-port-v6.img \
-  magisk_patched.img
-gzip -n -9 -c RG28XX-Andr36oid-Android11-port-v6.img \
-  > RG28XX-Andr36oid-Android11-port-v6-repatched.img.gz
-```
-
-The `replace-boot` command validates the complete RG28XX GPT layout, Android
-boot header and partition size before writing. To undo the patch, repeat the
-command with the published stock boot image.
-
-After Magisk is installed, RG28XX Home detects `su` and uses Magisk's normal
-approval prompt for USB networking, diagnostics, reboot and recovery actions.
-No root request is made merely by opening the launcher.
-
-Do not write a patched boot image directly to an unknown block device. Build a
-separate full image and test it on a spare microSD card first.
+If root is ever wanted again, patch a copy of the published stock boot
+image on a separate Android device with the official Magisk app
+(**Install → Select and Patch a File**), then use
+`python3 scripts/rg28xx_image.py replace-boot` on a decompressed copy of
+the full image, exactly as earlier alphas documented. Do not write a
+patched boot image directly to an unknown block device; build a separate
+full image and test it on a spare microSD card first.
