@@ -351,6 +351,12 @@ python3 "$SCRIPT_DIR/rg28xx_image.py" patch-vintf "$VENDOR_ROOT/etc/vintf/manife
 # on Android 11 and crash-loops every 5 s (upstream fix, see
 # scripts/apply_keymint_fix.py).
 python3 "$SCRIPT_DIR/apply_keymint_fix.py" "$VENDOR_ROOT" >/dev/null
+# Alpha.11: disable the donor boot animation's on-screen boot-log
+# overlay (the "jumbled errors" on the panel in every hardware test
+# so far) by redirecting its /dev/input Select-key scan to a
+# nonexistent path in the staged libbootanimation.so. See
+# scripts/apply_bootlog_fix.py and ALPHA11.md.
+python3 "$SCRIPT_DIR/apply_bootlog_fix.py" "$SYSTEM_ROOT" >/dev/null
 
 chown 0:0 "$VENDOR_ROOT/build.prop"
 chmod 0644 "$VENDOR_ROOT/build.prop"

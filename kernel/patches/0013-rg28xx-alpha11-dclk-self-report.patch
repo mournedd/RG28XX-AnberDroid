@@ -1,0 +1,19 @@
+--- a/drivers/video/fbdev/sunxi/disp2/disp/de/disp_lcd.c
++++ b/drivers/video/fbdev/sunxi/disp2/disp/de/disp_lcd.c
+@@ -664,6 +664,16 @@
+ 		     lcd->disp, pll_rate, lcd_rate, dclk_rate, dsi_rate,
+ 		     pll_rate_set, lcd_rate_set, dclk_rate_set, dsi_rate_set);
+ 	}
++	/* RG28XX alpha.11: unconditional self-report (DE_INF does not
++	 * reach the boot log). sun50iw9's tcon_lcd CCU clock has no
++	 * divider (clk-sun50iw9.c periph entry: divider reg/shift/width
++	 * all zero), so lcd_div cannot divide; the panel pixel clock is
++	 * pll_video0x4 divided by the TCON0_DCLK hardware divider
++	 * (clk_info.tcon_div) alone. Report the real arithmetic so the
++	 * next hardware test proves dclk == target from the log itself. */
++	DE_WRN("rg28xx dclk check: disp %d, tcon_clk(%ld) / tcon_div(%d) = dclk(%ld), target(%ld)\n",
++	       lcd->disp, lcd_rate_set, (int)clk_info.tcon_div,
++	       dclk_rate_set, dclk_rate);
+ 
+ 	return 0;
+ }
