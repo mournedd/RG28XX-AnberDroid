@@ -84,3 +84,45 @@ _Last updated: 2026-12-07 — alpha.6 final-image verifier and artifact-report c
 - `/proc/asound/cards`, primary HAL open result, `dmesg` audio probe output, GPU/gralloc/ION errors and rendering test result.
 - Input event identities including Select and all buttons, repeated TF1 cold/warm boots, Magisk boot log and actual `su id` result.
 - Later storage probe/superblock equality, thermal readings and long-run boot/stability results.
+
+
+## Alpha.7 (2026-12-12, branch fix/alpha7-display-power)
+
+Diagnosis from the user's alpha.6 boot logs and panel photo:
+
+- Display timings: alpha.6 applied patch 0002 (lcd_hbp 66, lcd_ht 606,
+  lcd_frm 1), which are NOT the stock values. The measured 17.33 ms vsync
+  period (57.7 Hz) equals 24 MHz / (606 x 686) exactly, proving those
+  totals were live on hardware. Alpha.7 deletes patch 0002 and asserts the
+  stock/Knulli values (hbp 56, ht 586, frm 0, dclk 24 MHz, ~59.7 Hz) in
+  the compiled DTB. The panel is a Sitronix ST7701 variant on RGB parallel
+  + SPI config (mainline: anbernic,rg28xx-panel); the repo's
+  fog_fj035fhd05_v1 driver is the stock BSP incarnation of the same panel
+  and its init stream matches mainline's rg28xx sequence.
+- VSync: patch 0003 returned a non-consuming snapshot, so HWC re-dispatched
+  the same timestamp ~5-10x per frame (835 duplicate VSYNC lines, 203
+  ComposerHal FAILED_TRANSACTION). New patch 0007 consumes one ring-buffer
+  entry per DISP_GET_VSYNC_TIMESTAMP call, waiting up to ~50 ms.
+- KeyMint: the donor's Android 12 keymint-service crash-loops on Android
+  11. Alpha.7 applies upstream's fix (icameronrb commit c96763cd) at
+  vendor staging: scripts/apply_keymint_fix.py adds `disabled` to its rc.
+- Power: the DTS AXP2202 node is complete, but the pinned Orange Pi 4.9
+  tree contains NO AXP2202 driver (no MFD match, no regulator description,
+  no battery/USB power-supply driver; its axp2101 family uses a different
+  register map and must not be force-matched). This is why the alpha.6 log
+  has zero PMIC lines and dummy regulators everywhere. Alpha.7 asserts
+  the PMIC nodes in the compiled DTB and documents the gap; battery
+  reporting/charging management remains NOT fixed until an AXP2202 driver
+  is vendored (candidate source: YuzukiHD/TinyVision bsp
+  axp2202_battery.c family). Test alpha.7 plugged in, supervised.
+- Magisk removed entirely at the user's request: no download/pin/patch,
+  stock boot only, ROOT pill and root-gated launcher actions (RNDIS
+  toggle, Game Boost, shell reboot/poweroff, System UI restart) removed.
+  The workflow no longer force-replaces a fixed release; it uploads a
+  run artifact only.
+- SELinux note: the alpha.6 log shows SELinux switching to enforcing at
+  ~6 s despite the permissive cmdline token; not changed in alpha.7.
+
+Status: implemented on the branch, NOT hardware tested. A fresh green
+Actions build of this branch and a physical test per ALPHA7.md's
+checklist are still required before any bootability claim.

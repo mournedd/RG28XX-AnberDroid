@@ -11,8 +11,9 @@ source-built Mali-G31 module, and starts Android's SystemServer. Its physical
 test also exposed three display faults: an inherited 720×480 HWC override on a
 480×640 panel, non-stock LCD timing, and a missing vsync-timestamp kernel ABI.
 Alpha.6 retains those changes and corrects vsync, audio binding, GPU CMA
-allocation, Magisk preinit discovery and storage idempotence. It remains a
-hardware-test image, not a usable-display or working-root claim. Use a spare card.
+allocation and storage idempotence. Alpha.7 removes Magisk entirely (no
+root), restores the stock panel timings and fixes the vsync ABI; it remains
+a hardware-test image, not a usable-display claim. Use a spare card.
 
 ## What the port changes
 
@@ -37,11 +38,11 @@ hardware-test image, not a usable-display or working-root claim. Use a spare car
 - Installs **RG28XX Home**, a dark 640×480 D-pad-first launcher with smooth
   focus animation, paging, quick actions and an integrated Recovery Center.
 - Adds opt-in RNDIS + ADB USB networking controlled from the launcher when
-  Magisk root is available. ADB-only mode remains the safe default.
+  (alpha.7: removed — USB stays in the donor's ADB-only default.)
 - Uses a custom retro-dark RG28XX boot splash that visually hands off to the
   launcher instead of showing donor artwork.
-- Reproducibly patches Android boot with official, checksum-pinned Magisk v31.1,
-  installs the Magisk app, and publishes both stock and patched boot images.
+- Alpha.7: no Magisk. Publishes the stock (source-built) boot image only;
+  see `MAGISK.md` for the removal note.
 - Preserves the exact 12,101,615,616-byte V43 raw layout and original 8 GiB
   userdata partition required by the inherited native startup validator.
 - Applies a fully guarded H700 performance profile: balanced ZRAM/LMK/KSM,
@@ -85,23 +86,21 @@ gradle -p launcher --no-daemon :app:assembleDebug :app:lintDebug
 
 sudo scripts/build_rg28xx_port.sh \
   --launcher-apk launcher/app/build/outputs/apk/debug/app-debug.apk \
-  --magisk-apk Magisk-v31.1.apk --magisk-version v31.1 \
   --kernel-image dist-kernel/rg28xx-kernel.img.gz \
   --kernel-dtb dist-kernel/rg28xx.dtb \
   --mali-module dist-kernel/mali_kbase.ko \
   RG34XXSP-Andr36oid-Android11-v43-complete.img.gz \
   baseos-rg28xx.img \
-  RG28XX-Andr36oid-Android11-port-v6.img.gz
+  RG28XX-Andr36oid-Android11-port-v7.img.gz
 ```
 
 The builder refuses an unexpected GPT layout or malformed donor, modifies a
 temporary image rather than the input, runs `e2fsck` on every changed ext4
 partition, and refuses to overwrite an existing output. It creates:
 
-- `RG28XX-Andr36oid-Android11-port-v6.img.gz` and checksum
-- `RG28XX-Andr36oid-Android11-port-v6.manifest.json`
-- `RG28XX-Andr36oid-Android11-port-v6.stock-boot.img` and checksum
-- `RG28XX-Andr36oid-Android11-port-v6.magisk-boot.img` and checksum
+- `RG28XX-Andr36oid-Android11-port-v7.img.gz` and checksum
+- `RG28XX-Andr36oid-Android11-port-v7.manifest.json`
+- `RG28XX-Andr36oid-Android11-port-v7.stock-boot.img` and checksum
 - source-build provenance and the exact kernel configuration
 
 The source-built kernel is Linux 4.9.170 and contains Android Binder, ashmem and
@@ -130,7 +129,7 @@ before the workflow proceeds.
 ```bash
 python3 -m unittest discover -s tests -v
 python3 scripts/rg28xx_image.py validate-tree
-bash -n scripts/build_rg28xx_port.sh scripts/build_rg28xx_kernel.sh scripts/patch_magisk_boot.sh
+bash -n scripts/build_rg28xx_port.sh scripts/build_rg28xx_kernel.sh
 ```
 
 The test suite covers Android boot v2 rebuilding and image IDs, exact GPT
@@ -190,7 +189,7 @@ The two RetroArch profiles cover both observed input names:
   real-device acceptance checklist.
 - `CREDITS.md` — complete project lineage, contributor acknowledgements, and
   third-party ownership statement.
-- `MAGISK.md` and `RECOVERY.md` — opt-in root, stock-boot restoration and
+- `MAGISK.md` and `RECOVERY.md` — alpha.7 root removal, stock-boot restoration and
   controller recovery instructions.
 - `PERFORMANCE.md` — guarded H700, Mali-G31, 1 GiB RAM and microSD tuning.
 - `patches/` and older RG34XX-named scripts — upstream source history. Do not
@@ -206,3 +205,4 @@ redistributed in this source repository and retain their respective licenses.
 
 This is unofficial experimental firmware, provided without warranty. Back up
 your data and use a spare card.
+

@@ -285,26 +285,29 @@ class VerificationArtifactTests(unittest.TestCase):
                     self.assertFalse(partial.exists())
                     self.assertFalse(work.exists())
 
-    def test_workflow_validates_and_publishes_the_dist_report(self) -> None:
+    def test_workflow_validates_and_uploads_the_dist_report(self) -> None:
         workflow_path = REPO_ROOT / ".github/workflows/build-rg28xx-image.yml"
         workflow = workflow_path.read_text(encoding="utf-8")
         verify_step = workflow.split("- name: Verify build products", 1)[1].split(
             "- name: Copy source-build provenance", 1
         )[0]
-        upload_step = workflow.split("- name: Upload flashable image", 1)[1].split(
-            "- name: Publish experimental prerelease", 1
-        )[0]
-        publish_step = workflow.split("- name: Publish experimental prerelease", 1)[1]
+        upload_step = workflow.split("- name: Upload flashable image", 1)[1]
         report_path = "dist/${OUTPUT_NAME}.verification.json"
         validator = "scripts/validate_verification_report.py"
-        for step in (verify_step, publish_step):
-            self.assertIn(validator, step)
-            self.assertIn(report_path, step)
-        self.assertNotIn("RUNNER_TEMP", publish_step)
-        self.assertNotIn("find ", publish_step)
-        self.assertIn("assets=(dist/*)", publish_step)
+        # Alpha.7: the workflow validates the dist verification report in
+        # the verify step and publishes it only as part of the uploaded run
+        # artifact (the upload step covers all of dist/). The alpha.6
+        # "Publish experimental prerelease" step -- in-place release
+        # replacement, alpha.6 review blocker B4 -- is gone for good.
+        self.assertIn(validator, verify_step)
+        self.assertIn(report_path, verify_step)
+        self.assertNotIn("- name: Publish experimental prerelease", workflow)
+        self.assertNotIn("gh release", workflow)
+        self.assertNotIn("RUNNER_TEMP", workflow)
+        self.assertIn("actions/upload-artifact@v4", upload_step)
         self.assertIn("path: dist/", upload_step)
         self.assertIn("if-no-files-found: error", upload_step)
 
 if __name__ == "__main__":
     unittest.main()
+

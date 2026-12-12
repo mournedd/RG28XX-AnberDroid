@@ -1,0 +1,85 @@
+--- a/drivers/video/fbdev/sunxi/disp2/disp/dev_fb.c
++++ b/drivers/video/fbdev/sunxi/disp2/disp/dev_fb.c
+@@ -38,6 +38,8 @@
+ 	ktime_t vsync_latest_timestamp[DISP_SCREEN_NUM];
+ 	int vsync_latest_cur_line[DISP_SCREEN_NUM];
+ 	bool vsync_latest_valid[DISP_SCREEN_NUM];
++	u32 vsync_ioctl_tail[DISP_SCREEN_NUM];
++	bool vsync_ioctl_tail_init[DISP_SCREEN_NUM];
+ 	int mem_cache_flag[SUNXI_FB_MAX];
+ 
+ 	int blank[3];
+@@ -912,6 +914,7 @@ int bsp_disp_get_vsync_timestamp(int disp, int64_t *timestamp)
+ {
+ 	unsigned long flags;
+ 	ktime_t time;
+ 	s64 ts;
+ 	int cur_line = -1, start_delay = -1;
+ 	struct disp_device *dispdev = NULL;
+ 	struct disp_manager *mgr;
+ 	u32 total_lines = 0;
+ 	u64 period = 0;
+ 	u64 tmp;
++	u32 tail;
++	int waited_ms = 0;
++	bool have_sample = false;
+ 
+ 	if (!timestamp || disp < 0 || disp >= DISP_SCREEN_NUM)
+ 		return -EINVAL;
+ 
+ 	mgr = g_disp_drv.mgr[disp];
+ 	if (mgr)
+ 		dispdev = mgr->device;
+ 	if (dispdev) {
+ 		start_delay = dispdev->timings.start_delay;
+ 		total_lines = dispdev->timings.ver_total_time;
+ 		period = dispdev->timings.frame_period;
+ 	}
+ 
+-	/* Return a snapshot of the latest real display IRQ. The legacy queue
+-	 * remains owned by the original framebuffer uevent consumer.
++	/* Alpha.7: consume one entry from the real vsync ring buffer per
++	 * call, waiting briefly for the next display IRQ if the buffer is
++	 * empty. Patch 0003 returned a non-consuming snapshot of the latest
++	 * timestamp, so a polling HWC re-dispatched the same timestamp many
++	 * times per frame ("Ignoring duplicate VSYNC event" flood in
++	 * logcat, thousands of lines, plus ComposerHal
++	 * FAILED_TRANSACTION). Consuming guarantees each timestamp is
++	 * returned exactly once and callers block at frame rate instead of
++	 * spinning. The legacy uevent consumer keeps its own head index and
++	 * is unaffected.
+ 	 */
+-	spin_lock_irqsave(&g_fbi.slock[disp], flags);
+-	if (!g_fbi.vsync_latest_valid[disp]) {
++	while (waited_ms <= 50) {
++		spin_lock_irqsave(&g_fbi.slock[disp], flags);
++		if (!g_fbi.vsync_ioctl_tail_init[disp]) {
++			g_fbi.vsync_ioctl_tail[disp] =
++				g_fbi.vsync_timestamp_tail[disp];
++			g_fbi.vsync_ioctl_tail_init[disp] = true;
++		}
++		tail = g_fbi.vsync_timestamp_tail[disp];
++		if (g_fbi.vsync_ioctl_tail[disp] != tail) {
++			u32 idx = g_fbi.vsync_ioctl_tail[disp];
++
++			time = g_fbi.vsync_timestamp[disp][idx];
++			cur_line = g_fbi.vsync_cur_line[disp][idx];
++			g_fbi.vsync_ioctl_tail[disp] =
++				(idx + 1) % VSYNC_NUM;
++			have_sample = true;
++		}
+ 		spin_unlock_irqrestore(&g_fbi.slock[disp], flags);
+-		return -ENODATA;
++		if (have_sample)
++			break;
++		msleep(1);
++		waited_ms++;
+ 	}
+-	time = g_fbi.vsync_latest_timestamp[disp];
+-	cur_line = g_fbi.vsync_latest_cur_line[disp];
+-	spin_unlock_irqrestore(&g_fbi.slock[disp], flags);
++	if (!have_sample)
++		return -ENODATA;
+ 
+ 	ts = ktime_to_ns(time);
+ 	if ((cur_line >= 0) && (period > 0) && (start_delay >= 0) &&
