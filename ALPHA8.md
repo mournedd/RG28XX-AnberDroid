@@ -80,6 +80,28 @@ entirely, so the patch adds `CONFIG_AXP2202_POWER` /
 `CONFIG_AXP2202_GPIO_POWER` (TinyVision wording) and the three object
 lines. It was dry-run verified against the pinned tree's actual files.
 
+Plus patch `0009-rg28xx-axp2202-usb-type-4.9.patch`: the TinyVision
+tree carries a backported `POWER_SUPPLY_PROP_USB_TYPE` (a power_supply
+property added upstream after 4.9), and the pinned tree's
+`include/linux/power_supply.h` does not have it — the first Actions
+kernel build failed on exactly that symbol in
+`axp2202_usb_power.c`, with the same use waiting in
+`axp2202_gpio_power.c`. The vendored files stay unmodified in the
+repo; at build time patch 0009 removes the property case from the USB
+supply (the property was never in its `properties[]` array, so no
+userspace-visible property is lost — status, online, present,
+voltage, manufacturer and input-current-limit reporting are
+unchanged) and keeps the SDP/DCP distinction — whose only consumer
+is `axp2202_gpio_power.c`, picking the PC input-current limit — as an
+internal exported helper, `axp2202_usb_is_sdp_type()`, declared in
+`axp2202_charger.h`. The whole vendored family was audited against
+the pinned tree's headers for the same class of problem
+(power_supply property/function set, `power_supply_desc` fields,
+regulator/regmap/gpio/devm APIs, Android `wake_lock`): the USB_TYPE
+trio (`POWER_SUPPLY_PROP_USB_TYPE`, `POWER_SUPPLY_USB_TYPE_SDP`,
+`POWER_SUPPLY_USB_TYPE_DCP` — the latter two are defined by
+`axp2202_charger.h` itself) was the only post-4.9 dependency found.
+
 The stock DTS is **not** modified: the vendored drivers parse exactly
 the node the stock firmware ships (compatible strings, `pmu_*`
 properties, regulator names). The H700 Android defconfig already builds
@@ -175,6 +197,11 @@ and the results of steps 5–6.
 
 ## Known limitations / unproven
 
+- The first Actions kernel build of alpha.8 failed compiling
+  `axp2202_usb_power.c` (`POWER_SUPPLY_PROP_USB_TYPE` undeclared);
+  patch 0009 above is the fix and is itself unproven until the next
+  Actions run. The build stops at the first error file, so further
+  errors in later-compiled files remain possible despite the audit.
 - Nothing here is compiled until the Actions kernel job runs; the
   vendored files are from a sibling 4.9 BSP (different SoC targets:
   TinyVision is V853/T113-class), so a compile break in the kernel job
