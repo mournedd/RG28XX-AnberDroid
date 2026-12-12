@@ -70,6 +70,8 @@ battery) from a public Allwinner BSP that ships it (e.g. the
 YuzukiHD/TinyVision bsp tree's `axp2202_battery.c` family) as a new
 kernel patch series, verifying register maps against the stock kernel's
 behaviour first. That is alpha.8 work, deliberately not rushed here.
+**Update (alpha.8): done on branch `fix/alpha8-axp2202` — see
+ALPHA8.md.**
 
 ## Build (GitHub Actions, user dispatches)
 

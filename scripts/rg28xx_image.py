@@ -1200,6 +1200,16 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
         repo_root / "kernel/patches/0004-rg28xx-legacy-audio-bindings.patch",
         repo_root / "kernel/patches/0005-rg28xx-legacy-audio-drivers.patch",
         repo_root / "kernel/patches/0006-sunxi-ion-cma-failure.patch",
+        repo_root / "kernel/patches/0008-rg28xx-axp2202-power-wiring.patch",
+        repo_root / "kernel/axp2202/axp2101.h",
+        repo_root / "kernel/axp2202/axp2101.c",
+        repo_root / "kernel/axp2202/axp2101-i2c.c",
+        repo_root / "kernel/axp2202/axp2101-regulator.c",
+        repo_root / "kernel/axp2202/axp2101-pek.c",
+        repo_root / "kernel/axp2202/axp2202_battery.c",
+        repo_root / "kernel/axp2202/axp2202_charger.h",
+        repo_root / "kernel/axp2202/axp2202_usb_power.c",
+        repo_root / "kernel/axp2202/axp2202_gpio_power.c",
         repo_root / "scripts/verify_rg28xx_image.py",
         repo_root / "scripts/validate_verification_report.py",
         repo_root / "devices/rg28xx/vendor/etc/dispconfigs/homlet-default.json",
@@ -1324,6 +1334,40 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
     trim = required[11].read_text(encoding="utf-8")
     if "604800" not in trim or "for mountpoint in /data /cache" not in trim:
         raise PortError("RG28XX periodic fstrim guard is incomplete")
+
+    # Alpha.8: the vendored AXP2202 PMIC driver family must stay complete
+    # and wired into the kernel build. These are the load-bearing markers:
+    # the DT compatible match, the CLDO rail the audio codec's avcc supply
+    # names, the battery power-supply registration, and the build wiring.
+    axp_checks = {
+        "kernel/axp2202/axp2101-i2c.c": ('.compatible = "x-powers,axp2202"',),
+        "kernel/axp2202/axp2101.c": ("axp2202_cells", "axp2202_regmap_config"),
+        "kernel/axp2202/axp2101-regulator.c": ("AXP2202_CLDO1", "AXP2202_CPUSLDO"),
+        "kernel/axp2202/axp2202_battery.c": (
+            "axp2202-bat-power-supply",
+            "power_supply_register",
+            "pmu_init_chgvol",
+        ),
+        "kernel/axp2202/axp2202_usb_power.c": ("axp2202-usb-power-supply",),
+        "kernel/patches/0008-rg28xx-axp2202-power-wiring.patch": (
+            "CONFIG_AXP2202_POWER",
+            "axp2202_battery.o",
+        ),
+        "scripts/build_rg28xx_kernel.sh": (
+            "kernel/axp2202",
+            "--enable AXP2202_POWER",
+            "CONFIG_AXP2202_POWER=y",
+            "pmu_init_chgvol",
+        ),
+    }
+    for relative, markers in axp_checks.items():
+        text = (repo_root / relative).read_text(encoding="utf-8")
+        missing_markers = [marker for marker in markers if marker not in text]
+        if missing_markers:
+            raise PortError(
+                f"alpha.8 AXP2202 support is incomplete in {relative}: "
+                f"{', '.join(missing_markers)}"
+            )
     return {"status": "PASS", "target": "Anbernic RG28XX", "files_checked": len(required)}
 
 

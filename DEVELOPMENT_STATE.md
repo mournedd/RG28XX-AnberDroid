@@ -126,3 +126,30 @@ Diagnosis from the user's alpha.6 boot logs and panel photo:
 Status: implemented on the branch, NOT hardware tested. A fresh green
 Actions build of this branch and a physical test per ALPHA7.md's
 checklist are still required before any bootability claim.
+
+## Alpha.8 (2026-12-12, branch fix/alpha8-axp2202)
+
+- AXP2202 driver vendored: the alpha.7 power gap is addressed by
+  importing the Allwinner BSP 4.9 axp2101-family driver set from
+  YuzukiHD/TinyVision (kernel/linux-4.9 @ 356b9494) under
+  `kernel/axp2202/`, installed over the pinned tree by the kernel build
+  (MFD core, I2C match for `x-powers,axp2202`, regulator with the full
+  AXP2202 rail map incl. CLDO1–4/CPUSLDO, PEK, battery + USB power
+  supplies), plus patch 0008 adding the power-supply Kconfig/Makefile
+  wiring the Orange Pi tree lacks. Chip identity verified: AXP2202 is
+  the BSP name for the X-Powers AXP717; the vendored register map and
+  DCDC ranges match mainline's AXP717 support exactly. Full detail,
+  provenance and safety contract: ALPHA8.md.
+- Safety: charge parameters come only from the stock DTS (4100 mV,
+  1500 mA, 3000 mAh); the kernel build now asserts those values in the
+  compiled DTB. First hardware charge tests must be supervised; no
+  unattended charging until a full cycle is observed terminating
+  correctly.
+- Host verification: validate-tree passes (34 files) and the unit suite
+  passes (50 tests, incl. new
+  `test_alpha8_axp2202_driver_is_vendored_and_enabled`) against the
+  assembled tree; patch 0008 dry-run verified against the pinned tree's
+  Kconfig/Makefile. The vendored C files are NOT compile-tested until
+  the Actions kernel job runs, and nothing is hardware tested. If the
+  driver binds and regulates, this revives battery/charging reporting,
+  unplugged operation, the regulator tree and codec avcc (audio).
