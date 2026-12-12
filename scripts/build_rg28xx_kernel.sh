@@ -16,7 +16,7 @@ DTS_SOURCE="$(realpath "$3")"
 OUTPUT_DIR="$(realpath -m "$4")"
 EXPECTED_COMMIT=0cd0547ea405b84b5b60fbc92978ac1bc2b68055
 EXPECTED_DTS_SOURCE_SHA256=0f40677ff8a4440af8e105b2be433b1aec0e04258cbc0c53c4f05f7c458698dd
-EXPECTED_DTS_SHA256=8ff9e635990693722180e0f04bcbca9bbb71fbbdc6d0d555f5dc8183c4aba813
+EXPECTED_DTS_SHA256=d2225a33e977576c0972edc2786171501ba0f159e84e9546a7958310add26585
 
 [ -d "$KERNEL_SOURCE/.git" ] || { echo "ERROR: kernel source is not a Git checkout" >&2; exit 2; }
 [ -x "${TOOLCHAIN_PREFIX}gcc" ] || { echo "ERROR: cross compiler not found: ${TOOLCHAIN_PREFIX}gcc" >&2; exit 2; }
@@ -75,6 +75,15 @@ patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0006-sunxi-
 # (57.7 Hz) proves the patched 606 total is what produced the unstable,
 # partially-scanned-out panel. The stock values are asserted below.
 patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0004-rg28xx-legacy-audio-bindings.patch"
+# Alpha.9: patch 0010 fixes three DTS defects proven on hardware by the
+# alpha.7/compact test (see ALPHA9.md): the gpio (acin) power-supply node
+# the AXP2202 USB driver cross-references was disabled, so vbus-det and
+# the acin supply never registered; the internal codec node carried only
+# two of the three clocks the pinned sun50iw9 codec driver requires
+# (pll_audio, pll_audiox4, codec_4x) and no vcc33_audio supply, so its
+# probe failed -ENOENT; and codec_plat had no reg resource for the
+# cpudai driver. The patched-DTS hash above covers 0004 + 0010.
+patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0010-rg28xx-alpha9-dts-fixes.patch"
 printf '%s  %s\n' "$EXPECTED_DTS_SHA256" "$DTS_SOURCE" | sha256sum --check --strict
 
 export ARCH=arm64
@@ -171,7 +180,7 @@ for marker in 'x-powers,axp2202' 'axp2202-bat-power-supply' 'axp2202-usb-power-s
     }
 done
 grep -aFq 'fog_fj035fhd05_v1' "$OUTPUT_DIR/rg28xx.dtb"
-for marker in gpio-spk sunxi,cpudai-controller sunxi,audio-codec sndcodec; do
+for marker in gpio-spk sunxi,cpudai-controller sunxi,audio-codec sndcodec vcc33_audio-supply; do
     grep -aFq "$marker" "$OUTPUT_DIR/rg28xx.dtb" || {
         echo "ERROR: built DTB is missing audio binding marker: $marker" >&2
         exit 1
@@ -205,6 +214,20 @@ for key, expected_value in expected.items():
     if not match or int(match.group(1), 16) != expected_value:
         print(f"ERROR: compiled DTB has incorrect {key}", file=sys.stderr)
         raise SystemExit(1)
+# Alpha.9 DTS contract (patch 0010, see ALPHA9.md): the acin/gpio power
+# supply must be available or the AXP2202 vbus-det path stays dead; the
+# codec must carry the three clocks the sun50iw9 codec driver indexes
+# (pll_audio, pll_audiox4, codec_4x); codec_plat must share the codec
+# register window (so its reg occurs at least twice in the tree).
+if not re.search(r"gpio_power_supply\s*\{[^}]*status\s*=\s*\"okay\"", text, re.S):
+    print("ERROR: compiled DTB gpio_power_supply is not status=okay", file=sys.stderr)
+    raise SystemExit(1)
+if not re.search(r"clocks\s*=\s*<0x78 0x0*7 0x102>;", text):
+    print("ERROR: compiled DTB codec clocks are not <pll_audio pll_audiox4 codec_4x>", file=sys.stderr)
+    raise SystemExit(1)
+if len(re.findall(r"reg\s*=\s*<0x0+ 0x5096000 0x0+ 0x31c>;", text)) < 2:
+    print("ERROR: compiled DTB codec_plat is missing the codec reg window", file=sys.stderr)
+    raise SystemExit(1)
 PY
 rm -f "$OUTPUT_DIR/rg28xx.dts"
 "${TOOLCHAIN_PREFIX}readelf" -h "$OUTPUT_DIR/mali_kbase.ko" | grep -Fq 'AArch64'
