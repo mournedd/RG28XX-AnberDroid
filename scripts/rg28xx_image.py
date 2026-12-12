@@ -1201,6 +1201,7 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
         repo_root / "kernel/patches/0005-rg28xx-legacy-audio-drivers.patch",
         repo_root / "kernel/patches/0006-sunxi-ion-cma-failure.patch",
         repo_root / "kernel/patches/0008-rg28xx-axp2202-power-wiring.patch",
+        repo_root / "kernel/patches/0009-rg28xx-axp2202-usb-type-4.9.patch",
         repo_root / "kernel/axp2202/axp2101.h",
         repo_root / "kernel/axp2202/axp2101.c",
         repo_root / "kernel/axp2202/axp2101-i2c.c",
@@ -1353,11 +1354,15 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
             "CONFIG_AXP2202_POWER",
             "axp2202_battery.o",
         ),
+        "kernel/patches/0009-rg28xx-axp2202-usb-type-4.9.patch": (
+            "axp2202_usb_is_sdp_type",
+        ),
         "scripts/build_rg28xx_kernel.sh": (
             "kernel/axp2202",
             "--enable AXP2202_POWER",
             "CONFIG_AXP2202_POWER=y",
             "pmu_init_chgvol",
+            "0009-rg28xx-axp2202-usb-type-4.9.patch",
         ),
     }
     for relative, markers in axp_checks.items():
