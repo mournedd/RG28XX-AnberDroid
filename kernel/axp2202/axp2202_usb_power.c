@@ -712,8 +712,23 @@ static int axp2202_usb_probe(struct platform_device *pdev)
 	} else {
 		ret = axp2202_acin_vbus_det_init(usb_power);
 		if (ret < 0) {
-			pr_warning("failed to register axp2202-acin function\n");
-			return ret;
+			/* RG28XX alpha.11: do not fail the whole USB
+			 * power-supply probe when the board GPIO vbus-det
+			 * path is unusable. The stock pmu_vbus_det_gpio
+			 * specifier names PH13, which does not exist on
+			 * sun50iw9p1 (the PH bank has pins 0-10 only), so
+			 * gpio_to_irq() returns -EINVAL and the -22 killed
+			 * this probe on hardware (run #33), unregistering
+			 * the USB supply entirely. The donor firmware
+			 * never enables this path (its gpio_power_supply
+			 * node is disabled). Fall back to the PMIC-internal
+			 * VBUS detection this driver already implements
+			 * (AXP2202_COMM_STAT0, used whenever
+			 * vbus_det_used == 0) plus the PMIC regmap IRQs
+			 * registered below. See ALPHA11.md. */
+			pr_warning("axp2202-acin vbus-det gpio unavailable (%d), using PMIC-internal vbus detection\n",
+				   ret);
+			usb_power->vbus_det_used = 0;
 		}
 	}
 

@@ -1354,7 +1354,7 @@ def prepare_board(
         "bootlogo_source": selected_bootlogo.name,
         "bootlogo_rotation_degrees": 180,
         "battery_rotation_degrees": 180 if stock is not None else 0,
-        "android_hwrotation": 270,
+        "android_primary_display_orientation": "ORIENTATION_270",
         "preserved_android_env_partition": True,
         "preserved_android_ramdisk": True,
         "source_built_kernel_and_dtb": source_built,
@@ -1381,7 +1381,20 @@ PROPERTY_SETS = {
         "ro.product.vendor.name": "rg28xx",
         "ro.product.board": "rg28xx",
         "ro.vendor.rg28xx.port_revision": "6",
-        "ro.sf.hwrotation": "270",
+        # Alpha.11: ro.sf.hwrotation was REMOVED -- it is inert on
+        # Android 11 (AOSP removed its consumption), and in every run
+        # through #33 no rotation was applied at all (UI composited
+        # portrait 480x640, rotation 0). The live mechanism is the
+        # SurfaceFlinger sysprop below. ORIENTATION_270 matches the
+        # panel mounting proven by ROCKNIX's shipping RG28XX device
+        # tree (panel rotation = <270>). The density is pinned to
+        # the panel's physical ~277-280 dpi (480x640 on ~44x58 mm);
+        # the donor's 160 was wrong for this panel. bootdetails=0
+        # pins the donor boot animation's on-screen boot-log marker
+        # off by default (see ALPHA11.md and apply_bootlog_fix.py).
+        "ro.surface_flinger.primary_display_orientation": "ORIENTATION_270",
+        "ro.sf.lcd_density": "280",
+        "persist.andr36oid.bootdetails": "0",
         "persist.logd.size": "262144",
         "ro.logd.size.stats": "65536",
     },
@@ -1395,6 +1408,12 @@ PROPERTY_SETS = {
         "ro.config.nocheckin": "1",
         "ro.config.max_starting_bg": "4",
         "ro.radio.noril": "true",
+        # Alpha.11: ro.* properties are first-loaded-wins and the
+        # system build.prop loads before vendor, so the display
+        # orientation/density are pinned here as well as in vendor
+        # (see the vendor set). Donor values must never win.
+        "ro.surface_flinger.primary_display_orientation": "ORIENTATION_270",
+        "ro.sf.lcd_density": "280",
         "ro.surface_flinger.supports_background_blur": "0",
         "persist.sys.sf.disable_blurs": "1",
         "ro.surface_flinger.has_wide_color_display": "false",
@@ -1442,9 +1461,12 @@ PROPERTY_REMOVALS = {
         "persist.vendor.bluetooth_port",
         "persist.log.tag.bluetooth_vendor",
         "persist.log.tag.bluetooth_support",
+        # Alpha.11: the inert Android-11 property must not survive
+        # from the donor in any partition (see the vendor set).
+        "ro.sf.hwrotation",
     },
-    "system": set(),
-    "product": set(),
+    "system": {"ro.sf.hwrotation"},
+    "product": {"ro.sf.hwrotation"},
 }
 
 
@@ -1481,7 +1503,7 @@ def patch_vintf(path: Path) -> list[str]:
     removed = []
     for hal in list(root.findall("hal")):
         name = hal.findtext("name")
-        if name in {"android.hardware.bluetooth", "android.hardware.camera.provider"}:
+        if name in {"android.hardware.bluetooth", "android.hardware.camera.provider", "android.hardware.tv.cec"}:
             root.remove(hal)
             removed.append(name)
     tree.write(path, encoding="unicode", xml_declaration=False)
@@ -1507,6 +1529,7 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
         repo_root / "COMPACT.md",
         repo_root / "scripts/build_rg28xx_kernel.sh",
         repo_root / "scripts/apply_keymint_fix.py",
+        repo_root / "scripts/apply_bootlog_fix.py",
         repo_root / "kernel/panel/rg28xx_panel.c",
         repo_root / "kernel/patches/0001-rg28xx-panel.patch",
         repo_root / "kernel/patches/0007-allwinner-vsync-queue-consume.patch",

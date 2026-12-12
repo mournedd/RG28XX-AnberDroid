@@ -16,7 +16,7 @@ DTS_SOURCE="$(realpath "$3")"
 OUTPUT_DIR="$(realpath -m "$4")"
 EXPECTED_COMMIT=0cd0547ea405b84b5b60fbc92978ac1bc2b68055
 EXPECTED_DTS_SOURCE_SHA256=0f40677ff8a4440af8e105b2be433b1aec0e04258cbc0c53c4f05f7c458698dd
-EXPECTED_DTS_SHA256=3ab4996f10136d67bbf15b57186ecc817a7f398a87b740252b25754c501a710b
+EXPECTED_DTS_SHA256=d0f5fb86305677027a14eba9a1eaa2487686d8e374e32edf19b223fed9c3f6a9
 
 [ -d "$KERNEL_SOURCE/.git" ] || { echo "ERROR: kernel source is not a Git checkout" >&2; exit 2; }
 [ -x "${TOOLCHAIN_PREFIX}gcc" ] || { echo "ERROR: cross compiler not found: ${TOOLCHAIN_PREFIX}gcc" >&2; exit 2; }
@@ -79,12 +79,39 @@ patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0006-sunxi-
 # legal 288 MHz, the TCON clock lands at 144 MHz and dclk at the
 # designed 24 MHz. See ALPHA10.md.
 patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0012-rg28xx-alpha10-disp-hv-lcd-div.patch"
+# Alpha.11: run #33 proved 0012 fixed only the REQUEST side (log:
+# pll(288000000), clk(144000000) requested, clk real(288000000),
+# dclk(48000000)). Root cause, traced in the pinned source:
+# sun50iw9's tcon_lcd CCU clock is mux+gate only -- its periph entry
+# in clk-sun50iw9.c (line 580) has the divider register/shift/width
+# all zero, and clk-periph.c's set_rate is a silent no-op when the
+# divider register is 0, so clk_set_rate(tcon_lcd, 144 MHz) can
+# never take: lcd_div models a divider that does not exist, and the
+# panel pixel clock is pll_video0x4 / tcon_div = 288/6 = 48 MHz in
+# every build. Alpha.11 ships Option A (the lie-and-compensate
+# timing muOS ships on the RG28XX itself): patch 0016 reverts
+# 0012's lcd_div so the clk_tbl row is stock {6, 1, 1, 0} again,
+# and DTS patch 0017 declares lcd_dclk_freq=48 with lcd_ht=1172, so
+# the request math is honest (48 x 6 x 1 = 288, an exact PLL table
+# rate), the real pixel clock stays 48 MHz, and the doubled line
+# total restores the designed refresh: 48 MHz / (1172 x 686) =
+# 59.7 Hz. Pass signature: the lcd_clk_config mismatch warning
+# DISAPPEARS. Patch 0013 adds an unconditional DE_WRN self-report in
+# lcd_clk_config so the next hardware log proves the real rates.
+# Option C (clk_tbl tcon_div 6->12 for a true 24 MHz pixel clock)
+# is prepared as patch 0018 but deliberately NOT applied; see
+# ALPHA11.md for the full trace and the A-vs-C decision.
+patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0013-rg28xx-alpha11-dclk-self-report.patch"
+patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0016-rg28xx-alpha11-revert-lcd-div.patch"
 # Alpha.7: patch 0002 (lcd_hbp 66 / lcd_ht 606 / lcd_frm 1) is intentionally
 # NOT applied. Those values are not the stock RG28XX timings: the pinned
 # Knulli/stock DTS ships lcd_hbp=56, lcd_ht=586, lcd_frm=0 (24 MHz dclk,
 # 480x640, ~59.7 Hz), and the alpha.6 hardware log's 17.33 ms vsync period
 # (57.7 Hz) proves the patched 606 total is what produced the unstable,
-# partially-scanned-out panel. The stock values are asserted below.
+# partially-scanned-out panel. The stock values are asserted below,
+# with one deliberate alpha.11 exception: patch 0017 changes only
+# lcd_dclk_freq/lcd_ht (Option A, see ALPHA11.md); hbp/frm and all
+# other fields remain exactly stock.
 patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0004-rg28xx-legacy-audio-bindings.patch"
 # Alpha.9: patch 0010 fixes three DTS defects proven on hardware by the
 # alpha.7/compact test (see ALPHA9.md): the gpio (acin) power-supply node
@@ -93,7 +120,7 @@ patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0004-rg28xx-legacy-au
 # two of the three clocks the pinned sun50iw9 codec driver requires
 # (pll_audio, pll_audiox4, codec_4x) and no vcc33_audio supply, so its
 # probe failed -ENOENT; and codec_plat had no reg resource for the
-# cpudai driver. The patched-DTS hash above covers 0004 + 0010 + 0011.
+# cpudai driver. The patched-DTS hash above covers 0004 + 0010 + 0011 + 0014 + 0015.
 patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0010-rg28xx-alpha9-dts-fixes.patch"
 # Alpha.10: patch 0011 completes the acin fix alpha.9 started. Enabling
 # gpio_power_supply exposed that the three PMU detect-GPIO properties
@@ -105,6 +132,37 @@ patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0010-rg28xx-alpha9-dt
 # (port, pin, mul_sel, then 0xffffffff "no change" for pull/drv/data,
 # the same filler the other specifiers in this DTS use). See ALPHA10.md.
 patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0011-rg28xx-alpha10-acin-gpio-cells.patch"
+# Alpha.11: patch 0014 returns gpio_power_supply to its stock
+# status="disabled" (the exact inverse of 0010's status hunk; 0011's
+# six-cell padding is kept). Run #33 proved the three PMU detect-GPIO
+# specifiers name PH12/PH13/PH14, which do not exist on sun50iw9p1
+# (PH has pins 0-10), so gpio_to_irq() returns -EINVAL: the gpio
+# power driver failed its probe and the failure inside
+# axp2202_acin_vbus_det_init() killed the whole axp2202 usb_power
+# probe (-22). The donor DTBs carry the identical specifiers with
+# this node disabled -- on shipping donor firmware the pins are
+# never consumed and the driver uses PMIC-internal VBUS detection
+# (AXP2202_COMM_STAT0). Alpha.11 restores that configuration and
+# hardens the vendored axp2202_usb_power.c so a vbus-det GPIO
+# failure can never unregister the USB supply again. The patched-DTS
+# hash above covers 0004 + 0010 + 0011 + 0014 + 0015 + 0017. See ALPHA11.md.
+patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0014-rg28xx-alpha11-gpio-power-off.patch"
+# Alpha.11: patch 0015 fixes the same six-cell disease in the codec
+# node: gpio-spk (the speaker-amp enable) carried only three argument
+# cells, so the run #33 log shows "OF: /soc@03000000/codec@0x05096000:
+# arguments longer than property" twice per boot and the codec driver
+# fell back to gpio-spk:0 -- the speaker amp could never be enabled
+# even though the card registered. 0015 pads it to the full six-cell
+# form, the last short GPIO specifier in the tree. The patched-DTS
+# hash above covers 0004 + 0010 + 0011 + 0014 + 0015 + 0017. See ALPHA11.md.
+patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0015-rg28xx-alpha11-codec-gpio-spk-cells.patch"
+# Alpha.11: patch 0017 is the DTS half of the Option A display fix
+# (see the note at patch 0013/0016 above): lcd_dclk_freq 24 -> 48
+# and lcd_ht 586 -> 1172, all other stock timings untouched, giving
+# 48 MHz / (1172 x 686) = 59.7 Hz at the 48 MHz pixel clock the
+# divider-less tcon_lcd chain actually produces. The patched-DTS
+# hash above covers 0004 + 0010 + 0011 + 0014 + 0015 + 0017.
+patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0017-rg28xx-alpha11-dclk48-timings.patch"
 printf '%s  %s\n' "$EXPECTED_DTS_SHA256" "$DTS_SOURCE" | sha256sum --check --strict
 
 export ARCH=arm64
@@ -129,7 +187,8 @@ make -C "$KERNEL_SOURCE" sun50iw9p1smp_h700_android_defconfig
     --enable INPUT_JOYDEV \
     --enable KEYBOARD_GPIO_POLLED \
     --enable AXP2202_POWER \
-    --enable AXP2202_GPIO_POWER
+    --enable AXP2202_GPIO_POWER \
+    --disable FRAMEBUFFER_CONSOLE
 make -C "$KERNEL_SOURCE" olddefconfig
 
 MISSING_CONFIG=0
@@ -162,6 +221,16 @@ do
     }
 done
 [ "$MISSING_CONFIG" -eq 0 ] || exit 1
+# Alpha.11 clean-boot guard: no framebuffer console may ever bind to
+# the panel FB. The shipped config already has no VT/fbcon at all;
+# this keeps it that way explicitly. (The scrolling boot text seen on
+# hardware is the donor BootAnimation binary's Select-gated boot-log
+# overlay, not kernel printk -- see ALPHA11.md; the file-based boot
+# report/logcat are independent of both and keep working.)
+if grep -q '^CONFIG_FRAMEBUFFER_CONSOLE=y' "$KERNEL_SOURCE/.config"; then
+    echo "ERROR: CONFIG_FRAMEBUFFER_CONSOLE must not be enabled" >&2
+    exit 1
+fi
 
 make -C "$KERNEL_SOURCE" -j"$(nproc)" Image modules_prepare
 
@@ -215,12 +284,27 @@ import sys
 
 text = Path(sys.argv[1]).read_text()
 expected = {
+    # Display contract: stock RG28XX panel fields, except the two
+    # alpha.11 Option A values (patch 0017): lcd_dclk_freq=48 and
+    # lcd_ht=1172 give 59.7 Hz at the real 48 MHz pixel clock (see
+    # ALPHA11.md). Every other field stays at the stock value proven
+    # by the Knulli/stock DTS; asserting them all means a silent
+    # timing/polarity drift can no longer pass the build.
     "lcd_hbp": 0x38,
-    "lcd_ht": 0x24a,
+    "lcd_ht": 0x494,
     "lcd_frm": 0,
-    "lcd_dclk_freq": 0x18,
+    "lcd_dclk_freq": 0x30,
     "lcd_x": 0x1e0,
     "lcd_y": 0x280,
+    "lcd_hv_if": 0,
+    "lcd_hspw": 0x06,
+    "lcd_vbp": 0x1a,
+    "lcd_vt": 0x2ae,
+    "lcd_vspw": 0x06,
+    "lcd_hv_clk_phase": 0,
+    "lcd_hv_sync_polarity": 0,
+    "lcd_gamma_en": 0,
+    "lcd_cmap_en": 0,
     "pa_ctl_level": 1,
     # Stock AXP2202 charge contract (alpha.8 safety assertions): the
     # vendored battery driver programs exactly these DTS values.
@@ -235,13 +319,17 @@ for key, expected_value in expected.items():
     if not match or int(match.group(1), 16) != expected_value:
         print(f"ERROR: compiled DTB has incorrect {key}", file=sys.stderr)
         raise SystemExit(1)
-# Alpha.9 DTS contract (patch 0010, see ALPHA9.md): the acin/gpio power
-# supply must be available or the AXP2202 vbus-det path stays dead; the
-# codec must carry the three clocks the sun50iw9 codec driver indexes
-# (pll_audio, pll_audiox4, codec_4x); codec_plat must share the codec
-# register window (so its reg occurs at least twice in the tree).
-if not re.search(r"gpio_power_supply\s*\{[^}]*status\s*=\s*\"okay\"", text, re.S):
-    print("ERROR: compiled DTB gpio_power_supply is not status=okay", file=sys.stderr)
+# Alpha.9 DTS contract (patch 0010, see ALPHA9.md) as revised by
+# alpha.11 (patch 0014, see ALPHA11.md): gpio_power_supply must be
+# status="disabled", exactly as stock and as in both donor DTBs --
+# its pmu_acin_det_gpio names PH14, which does not exist on
+# sun50iw9p1, so enabling it only buys a failed probe; VBUS detection
+# is PMIC-internal. The codec must carry the three clocks the
+# sun50iw9 codec driver indexes (pll_audio, pll_audiox4, codec_4x);
+# codec_plat must share the codec register window (so its reg occurs
+# at least twice in the tree).
+if not re.search(r"gpio_power_supply\s*\{[^}]*status\s*=\s*\"disabled\"", text, re.S):
+    print("ERROR: compiled DTB gpio_power_supply is not status=disabled", file=sys.stderr)
     raise SystemExit(1)
 if not re.search(r"clocks\s*=\s*<0x78 0x0*7 0x102>;", text):
     print("ERROR: compiled DTB codec clocks are not <pll_audio pll_audiox4 codec_4x>", file=sys.stderr)
@@ -263,6 +351,24 @@ for prop, pin in (("pmu_acin_usbid_drv", "0x0*c"), ("pmu_vbus_det_gpio", "0x0*d"
         print(f"ERROR: compiled DTB {prop} is not a full six-cell GPIO specifier",
               file=sys.stderr)
         raise SystemExit(1)
+# Alpha.11 DTS contract (patch 0015, see ALPHA11.md): the codec
+# node's gpio-spk (speaker-amp enable) must likewise be a full
+# six-cell specifier; the short form made the OF parser reject it
+# ("arguments longer than property" in the run #33 log) and the
+# codec driver fell back to gpio-spk:0, so the amp never enabled.
+if not re.search(r"gpio-spk\s*=\s*<0x4b 0x0*8 0x0*5 0x0*1 "
+                 r"0xffffffff 0xffffffff 0xffffffff>;", text):
+    print("ERROR: compiled DTB gpio-spk is not a full six-cell GPIO specifier",
+          file=sys.stderr)
+    raise SystemExit(1)
+# lcd_hv_smode must stay absent (= driver default 0, parallel
+# RGB888). A serial-RGB/CCIR656 value here would pack the pixel
+# stream 3-wide and produce a period-3 column interleave on this
+# parallel-wired panel (see ALPHA11.md, stripe hypothesis STR-2).
+if "lcd_hv_smode" in text:
+    print("ERROR: compiled DTB unexpectedly carries lcd_hv_smode",
+          file=sys.stderr)
+    raise SystemExit(1)
 PY
 rm -f "$OUTPUT_DIR/rg28xx.dts"
 "${TOOLCHAIN_PREFIX}readelf" -h "$OUTPUT_DIR/mali_kbase.ko" | grep -Fq 'AArch64'

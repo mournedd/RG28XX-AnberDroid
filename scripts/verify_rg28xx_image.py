@@ -186,9 +186,15 @@ def verify_image(
     if (display["FramebufferWidth"], display["FramebufferHeight"]) != (480, 640):
         raise PortError("finished vendor image has non-native framebuffer geometry")
     properties = mounted_read(partitions["appfs"], "/build.prop").decode()
-    for required in ("ro.sf.hwrotation=270", "ro.product.vendor.device=rg28xx"):
+    for required in (
+        "ro.surface_flinger.primary_display_orientation=ORIENTATION_270",
+        "ro.sf.lcd_density=280",
+        "ro.product.vendor.device=rg28xx",
+    ):
         if required not in properties.splitlines():
             raise PortError(f"finished vendor property missing: {required}")
+    if any(line.startswith("ro.sf.hwrotation=") for line in properties.splitlines()):
+        raise PortError("finished vendor properties still carry inert ro.sf.hwrotation")
 
     mount_report = (
         record_compact_layout(image)

@@ -301,7 +301,14 @@ class LayoutAndPatchTests(unittest.TestCase):
             self.assertIn("ro.product.vendor.model=RG28XX", first)
             self.assertNotIn("ro.vendor.rg34xx", first)
             self.assertEqual(first.count("# RG28XX board port"), 1)
-            self.assertIn("ro.sf.hwrotation=270", first)
+            # Alpha.11 supersedes the alpha.10-era hwrotation pin:
+            # the Android 11 mechanism is the SurfaceFlinger sysprop.
+            self.assertIn(
+                "ro.surface_flinger.primary_display_orientation=ORIENTATION_270",
+                first,
+            )
+            self.assertIn("ro.sf.lcd_density=280", first)
+            self.assertNotIn("ro.sf.hwrotation", first)
 
     def test_vintf_patch_is_idempotent(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -556,7 +563,18 @@ class LayoutAndPatchTests(unittest.TestCase):
         display = config["Display0"]
         self.assertEqual(display["OverrideFramebufferSize"], 0)
         self.assertEqual((display["FramebufferWidth"], display["FramebufferHeight"]), (480, 640))
-        self.assertEqual(port.PROPERTY_SETS["vendor"]["ro.sf.hwrotation"], "270")
+        # Alpha.11: hwrotation removed (inert on Android 11); the SF
+        # orientation sysprop and physical density are pinned instead.
+        self.assertNotIn("ro.sf.hwrotation", port.PROPERTY_SETS["vendor"])
+        self.assertEqual(
+            port.PROPERTY_SETS["vendor"][
+                "ro.surface_flinger.primary_display_orientation"
+            ],
+            "ORIENTATION_270",
+        )
+        self.assertEqual(port.PROPERTY_SETS["vendor"]["ro.sf.lcd_density"], "280")
+        self.assertEqual(display["DpiX"], 280)
+        self.assertEqual(display["DpiY"], 280)
 
 
 class HardwareFixTests(unittest.TestCase):
@@ -583,12 +601,14 @@ class HardwareFixTests(unittest.TestCase):
         # and the build asserts the stock values in the compiled DTB.
         self.assertFalse((REPO_ROOT / "kernel/patches/0002-rg28xx-stock-panel-timing.patch").exists())
         self.assertIn('"lcd_hbp": 0x38', builder)
-        self.assertIn('"lcd_ht": 0x24a', builder)
+        # Alpha.11 exception: lcd_ht is deliberately 0x494 (1172) --
+        # the Option A lie-and-compensate timing (see ALPHA11.md);
+        # hbp/frm and all other panel fields remain stock.
+        self.assertIn('"lcd_ht": 0x494', builder)
         self.assertIn('"lcd_frm": 0', builder)
-        # Patched-DTS hash: stock + patch 0004 (alpha.7) + patch 0010
-        # (alpha.9 acin/codec fixes, see ALPHA9.md) + patch 0011
-        # (alpha.10 six-cell PMU GPIO specifiers, see ALPHA10.md).
-        self.assertIn("3ab4996f10136d67bbf15b57186ecc817a7f398a87b740252b25754c501a710b", builder)
+        # Patched-DTS hash: stock + 0004 (alpha.7) + 0010 (alpha.9)
+        # + 0011 (alpha.10) + 0014/0015/0017 (alpha.11, ALPHA11.md).
+        self.assertIn("d0f5fb86305677027a14eba9a1eaa2487686d8e374e32edf19b223fed9c3f6a9", builder)
         self.assertIn("x-powers,axp2202", builder)
         # Magisk is fully removed from the build path.
         self.assertFalse((REPO_ROOT / "scripts/patch_magisk_boot.sh").exists())
@@ -677,7 +697,12 @@ class HardwareFixTests(unittest.TestCase):
         builder = (REPO_ROOT / "scripts/build_rg28xx_kernel.sh").read_text()
         self.assertIn("0010-rg28xx-alpha9-dts-fixes.patch", builder)
         self.assertIn("vcc33_audio-supply", builder)
-        self.assertIn("gpio_power_supply is not status=okay", builder)
+        # Alpha.11 supersedes alpha.9's enabling of gpio_power_supply:
+        # the node names a nonexistent pin (PH14) and is disabled in
+        # stock and every shipping AXP2202 product; the builder now
+        # requires status=disabled (patch 0014, see ALPHA11.md).
+        # Patch 0010 itself is unchanged.
+        self.assertIn("gpio_power_supply is not status=disabled", builder)
         # The gauge guard mirrors the vendor's own SOC/voltage sanity
         # check for the opposite mismatch (SOC 4% at 3710 mV on
         # hardware) and always logs the measured cell voltage.
@@ -718,13 +743,111 @@ class HardwareFixTests(unittest.TestCase):
         self.assertIn("0012-rg28xx-alpha10-disp-hv-lcd-div.patch", builder)
         self.assertIn("pmu_vbus_det_gpio", builder)
         self.assertIn("six-cell GPIO specifier", builder)
-        # Rotation is deliberately NOT changed in alpha.10: 270 stays
-        # until a launcher photo proves 90 (see ALPHA10.md §3).
+        # Rotation in alpha.10: hwrotation=270 was kept pending a
+        # sharp picture. Alpha.11 supersedes this: hwrotation is
+        # inert on Android 11 and was removed; the manifest now
+        # records the live SF orientation value (see ALPHA11.md).
         image_tool = (REPO_ROOT / "scripts/rg28xx_image.py").read_text()
-        self.assertIn('"android_hwrotation": 270', image_tool)
+        self.assertIn(
+            '"android_primary_display_orientation": "ORIENTATION_270"',
+            image_tool,
+        )
         doc = (REPO_ROOT / "ALPHA10.md").read_text()
         self.assertIn("arguments longer than property", doc)
         self.assertIn("dclk(24000000)", doc)
+        self.assertIn("STARTUP_LAYOUT_VALID=1", doc)
+
+    def test_alpha11_tcon_div_clock_and_pmic_vbus(self) -> None:
+        # Alpha.11 display fix (see ALPHA11.md): run #33 proved patch
+        # 0012 fixed only the request side of the DISP clock math --
+        # clk(144000000) requested but clk real(288000000),
+        # dclk(48000000). sun50iw9's tcon_lcd CCU clock is mux+gate
+        # only (clk-sun50iw9.c periph divider fields are all zero and
+        # clk-periph.c set_rate no-ops without a divider register), so
+        # lcd_div can never divide and the real pixel clock is
+        # pll/6 = 48 MHz in every build. The shipped fix is Option A
+        # (the timing trick muOS ships on the RG28XX): patch 0016
+        # reverts lcd_div to the stock row, DTS patch 0017 declares
+        # lcd_dclk_freq=48 + lcd_ht=1172 for an honest 59.7 Hz, and
+        # patch 0013 adds an unconditional DE_WRN self-report in
+        # lcd_clk_config. Option C (tcon_div 6->12, a true 24 MHz
+        # pixel clock) is prepared as patch 0018 but NOT applied.
+        builder = (REPO_ROOT / "scripts/build_rg28xx_kernel.sh").read_text()
+        self.assertIn("0013-rg28xx-alpha11-dclk-self-report.patch", builder)
+        self.assertIn("0016-rg28xx-alpha11-revert-lcd-div.patch", builder)
+        self.assertIn("0017-rg28xx-alpha11-dclk48-timings.patch", builder)
+        self.assertNotIn("0018-rg28xx-alpha11-option-c-fallback-tcon-div.patch", builder)
+        self.assertIn(
+            "EXPECTED_DTS_SHA256=d0f5fb86305677027a14eba9a1eaa2487686d8e374e32edf19b223fed9c3f6a9",
+            builder,
+        )
+        self_report = (REPO_ROOT / "kernel/patches/0013-rg28xx-alpha11-dclk-self-report.patch").read_text()
+        self.assertIn("de/disp_lcd.c", self_report)
+        self.assertIn("rg28xx dclk check", self_report)
+        revert = (REPO_ROOT / "kernel/patches/0016-rg28xx-alpha11-revert-lcd-div.patch").read_text()
+        self.assertIn("-{LCD_IF_HV, 6, 2, 1, 0},", revert.replace("\t", ""))
+        self.assertIn("+{LCD_IF_HV, 6, 1, 1, 0},", revert.replace("\t", ""))
+        timings = (REPO_ROOT / "kernel/patches/0017-rg28xx-alpha11-dclk48-timings.patch").read_text()
+        self.assertIn("+lcd_dclk_freq = <0x30>;", timings.replace("\t", ""))
+        self.assertIn("+lcd_ht = <0x494>;", timings.replace("\t", ""))
+        option_c = (REPO_ROOT / "kernel/patches/0018-rg28xx-alpha11-option-c-fallback-tcon-div.patch").read_text()
+        self.assertIn("+{LCD_IF_HV, 12, 1, 1, 0},", option_c.replace("\t", ""))
+        # The compiled-DTB assertions now pin every display field.
+        for marker in ('"lcd_ht": 0x494', '"lcd_dclk_freq": 0x30',
+                       '"lcd_hv_if": 0', '"lcd_vt": 0x2ae',
+                       '"lcd_hv_sync_polarity": 0', "lcd_hv_smode"):
+            self.assertIn(marker, builder)
+        # Patch 0014: gpio_power_supply returns to its stock/donor
+        # status="disabled". Its pmu_acin_det_gpio names PH14, which
+        # does not exist on sun50iw9p1 (PH has pins 0-10), so the
+        # enabled node only produced gpio_to_irq() -EINVAL probe
+        # failures; VBUS detection is PMIC-internal (COMM_STAT0).
+        dts_patch = (REPO_ROOT / "kernel/patches/0014-rg28xx-alpha11-gpio-power-off.patch").read_text()
+        self.assertIn('-status = "okay";', dts_patch.replace("\t", ""))
+        self.assertIn('+status = "disabled";', dts_patch.replace("\t", ""))
+        self.assertIn('gpio_power_supply is not status=disabled', builder)
+        # Patch 0015: the codec node's gpio-spk gets the same
+        # six-cell padding (it was the last short GPIO specifier;
+        # its OF parse failure zeroed the codec's DT defaults).
+        spk_patch = (REPO_ROOT / "kernel/patches/0015-rg28xx-alpha11-codec-gpio-spk-cells.patch").read_text()
+        self.assertIn(
+            "+gpio-spk = <0x4b 0x08 0x05 0x01 0xffffffff 0xffffffff 0xffffffff>;",
+            spk_patch.replace("\t", ""),
+        )
+        self.assertIn("0015-rg28xx-alpha11-codec-gpio-spk-cells.patch", builder)
+        # The vendored usb_power probe must survive a vbus-det GPIO
+        # failure: the -22 that killed the whole USB supply probe in
+        # run #33 must be impossible now.
+        usb_power = (REPO_ROOT / "kernel/axp2202/axp2202_usb_power.c").read_text()
+        self.assertIn("using PMIC-internal vbus detection", usb_power)
+        self.assertNotIn("failed to register axp2202-acin function", usb_power)
+        # Clean boot: the donor boot animation's boot-log overlay is
+        # neutralised at staging time, and fbcon stays off.
+        bootlog_fix = (REPO_ROOT / "scripts/apply_bootlog_fix.py").read_text()
+        self.assertIn("libbootanimation.so", bootlog_fix)
+        self.assertIn("/dev/inpux", bootlog_fix)
+        port_builder = (REPO_ROOT / "scripts/build_rg28xx_port.sh").read_text()
+        self.assertIn("apply_bootlog_fix.py", port_builder)
+        self.assertIn("--disable FRAMEBUFFER_CONSOLE", builder)
+        self.assertIn("CONFIG_FRAMEBUFFER_CONSOLE must not be enabled", builder)
+        # Rotation: the Android 11 SF sysprop, pinned in vendor AND
+        # system (ro.* is first-loaded-wins), density at the panel's
+        # physical value, hwrotation gone, CEC HAL undeclared.
+        image_tool = (REPO_ROOT / "scripts/rg28xx_image.py").read_text()
+        self.assertIn(
+            '"android_primary_display_orientation": "ORIENTATION_270"',
+            image_tool,
+        )
+        self.assertNotIn('"ro.sf.hwrotation":', image_tool)
+        self.assertIn("android.hardware.tv.cec", image_tool)
+        verifier = (REPO_ROOT / "scripts/verify_rg28xx_image.py").read_text()
+        self.assertIn(
+            "ro.surface_flinger.primary_display_orientation=ORIENTATION_270",
+            verifier,
+        )
+        doc = (REPO_ROOT / "ALPHA11.md").read_text()
+        self.assertIn("tcon_div", doc)
+        self.assertIn("PH13", doc)
         self.assertIn("STARTUP_LAYOUT_VALID=1", doc)
 
     def test_keymint_fix_script_disables_donor_service(self) -> None:
