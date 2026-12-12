@@ -42,23 +42,21 @@ final class ConsoleHomeView extends View {
     private static final int VIOLET = Color.rgb(142, 99, 213);
     private static final int GOOD = Color.rgb(112, 218, 152);
 
+    // Alpha.7: root removed. Only actions that work through normal
+    // Android APIs are offered; root-only actions were deleted, not stubbed.
     private static final String[] QUICK_TITLES = {
-            "USB NETWORK", "GAME BOOST", "ANDROID SETTINGS", "MAGISK",
-            "RECOVERY CENTER", "ORIGINAL HOME"
+            "ANDROID SETTINGS", "RECOVERY CENTER", "ORIGINAL HOME"
     };
     private static final String[] QUICK_SUBTITLES = {
-            "RNDIS + ADB over USB", "Safe advertised CPU/GPU governors",
-            "System and device controls", "Root manager and modules",
-            "Diagnostics and repair", "Emergency launcher fallback"
+            "System and device controls", "Diagnostics and fallback",
+            "Emergency launcher fallback"
     };
     private static final String[] RECOVERY_TITLES = {
-            "EXPORT DIAGNOSTICS", "RESTART SYSTEM UI", "ORIGINAL HOME",
-            "RESET USB / ADB", "REBOOT ANDROID", "POWER OFF"
+            "EXPORT DIAGNOSTICS", "ORIGINAL HOME", "ANDROID SETTINGS"
     };
     private static final String[] RECOVERY_SUBTITLES = {
-            "Save logs to shared storage", "Repair a frozen status layer",
-            "Return to the upstream launcher", "Restore ADB-only USB mode",
-            "Clean system restart", "Safe shutdown"
+            "Save device info to app storage",
+            "Return to the upstream launcher", "System and device controls"
     };
 
     private final MainActivity activity;
@@ -74,13 +72,9 @@ final class ConsoleHomeView extends View {
     private Screen screen = Screen.HOME;
     private int selectedApp = 0;
     private int selectedAction = 0;
-    private boolean rootAvailable;
-    private boolean magiskInstalled;
     private String usbConfig = "checking";
     private String toast = "";
     private long toastUntil;
-    private int armedAction = -1;
-    private long armedUntil;
 
     ConsoleHomeView(MainActivity activity, SystemBridge bridge) {
         super(activity);
@@ -103,17 +97,14 @@ final class ConsoleHomeView extends View {
     }
 
     void refreshSystemState() {
-        bridge.refresh((root, usb, magisk) -> {
-            rootAvailable = root;
+        bridge.refresh(usb -> {
             usbConfig = usb.isEmpty() ? "unknown" : usb;
-            magiskInstalled = magisk;
             invalidate();
         });
     }
 
     void returnHome() {
         screen = Screen.HOME;
-        armedAction = -1;
         invalidate();
     }
 
@@ -159,10 +150,9 @@ final class ConsoleHomeView extends View {
     private void drawHeader(Canvas canvas) {
         text(canvas, "RG28XX", 25, 31, 18, TEXT, true, Paint.Align.LEFT);
         text(canvas, "HOME", 99, 31, 11, CYAN, true, Paint.Align.LEFT);
-        drawPill(canvas, 215, 14, rootAvailable ? "ROOT" : "STOCK", rootAvailable ? GOOD : MUTED);
+        drawPill(canvas, 215, 14, "ALPHA.7", CYAN);
         String usb = usbConfig.contains("rndis") ? "USB NET" : "USB";
-        drawPill(canvas, 284, 14, usb, usbConfig.contains("rndis") ? CYAN : MUTED);
-        if (magiskInstalled) drawPill(canvas, 358, 14, "MAGISK", VIOLET);
+        drawPill(canvas, 300, 14, usb, usbConfig.contains("rndis") ? CYAN : MUTED);
         Date now = new Date();
         text(canvas, clock.format(now), 614, 29, 20, TEXT, true, Paint.Align.RIGHT);
         text(canvas, date.format(now).toUpperCase(Locale.getDefault()), 614, 45, 9,
@@ -260,7 +250,7 @@ final class ConsoleHomeView extends View {
 
         text(canvas, recovery ? "RECOVERY CENTER" : "QUICK PANEL", 111, 101, 18, TEXT,
                 true, Paint.Align.LEFT);
-        text(canvas, recovery ? "ROOT-AWARE REPAIR TOOLS" : "CONTROLLER-FIRST SYSTEM CONTROLS",
+        text(canvas, recovery ? "DIAGNOSTICS AND FALLBACK" : "CONTROLLER-FIRST SYSTEM CONTROLS",
                 111, 119, 9, recovery ? VIOLET : CYAN, true, Paint.Align.LEFT);
 
         for (int i = 0; i < titles.length; i++) {
@@ -275,11 +265,6 @@ final class ConsoleHomeView extends View {
             text(canvas, titles[i], 120, y + 16, 12, selected ? TEXT : Color.rgb(194, 204, 218),
                     true, Paint.Align.LEFT);
             text(canvas, subtitles[i], 120, y + 30, 8, MUTED, false, Paint.Align.LEFT);
-            if (!recovery && i == 0) {
-                String state = usbConfig.contains("rndis") ? "ON" : "OFF";
-                text(canvas, state, 518, y + 23, 10, state.equals("ON") ? GOOD : MUTED,
-                        true, Paint.Align.RIGHT);
-            }
         }
     }
 
@@ -349,7 +334,7 @@ final class ConsoleHomeView extends View {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
-        if (event.getRepeatCount() > 0 && event.getRepeatCount() % 2 != 0) return true;
+        if (event.getRepeatCount() > 0) return true;
         switch (keyCode) {
             case KeyEvent.KEYCODE_DPAD_LEFT:
                 if (screen == Screen.HOME) moveApp(-1);
@@ -409,7 +394,6 @@ final class ConsoleHomeView extends View {
     private void moveAction(int delta) {
         int count = screen == Screen.RECOVERY ? RECOVERY_TITLES.length : QUICK_TITLES.length;
         selectedAction = (selectedAction + delta + count) % count;
-        armedAction = -1;
     }
 
     private void activate() {
@@ -431,23 +415,14 @@ final class ConsoleHomeView extends View {
     private void activateQuick() {
         switch (selectedAction) {
             case 0:
-                runRoot("toggle", "Switching USB network…");
-                break;
-            case 1:
-                runRoot("boost", "Toggling guarded game boost…");
-                break;
-            case 2:
                 bridge.openAndroidSettings();
                 break;
-            case 3:
-                if (!bridge.openMagisk()) showToast("Magisk Manager is not installed");
-                break;
-            case 4:
+            case 1:
                 screen = Screen.RECOVERY;
                 selectedAction = 0;
                 break;
-            case 5:
-                confirmThenRun("fallback-home", "Press A again for original home");
+            case 2:
+                openOriginalHome();
                 break;
             default:
                 break;
@@ -457,52 +432,28 @@ final class ConsoleHomeView extends View {
     private void activateRecovery() {
         switch (selectedAction) {
             case 0:
-                runRoot("diagnostics", "Collecting diagnostics…");
+                showToast("Collecting diagnostics…");
+                bridge.exportDiagnostics((success, message) -> {
+                    showToast(message);
+                    refreshSystemState();
+                });
                 break;
             case 1:
-                runRoot("restart-ui", "Restarting System UI…");
+                openOriginalHome();
                 break;
             case 2:
-                confirmThenRun("fallback-home", "Press A again for original home");
-                break;
-            case 3:
-                confirmThenRun("reset-usb", "Press A again to reset USB");
-                break;
-            case 4:
-                confirmThenRun("reboot", "Press A again to reboot");
-                break;
-            case 5:
-                confirmThenRun("poweroff", "Press A again to power off");
+                bridge.openAndroidSettings();
                 break;
             default:
                 break;
         }
     }
 
-    private void confirmThenRun(String action, String prompt) {
-        long now = SystemClock.uptimeMillis();
-        if (armedAction != selectedAction || now > armedUntil) {
-            armedAction = selectedAction;
-            armedUntil = now + 3500;
-            showToast(prompt);
-            return;
-        }
-        armedAction = -1;
-        runRoot(action, "Working…");
-    }
-
-    private void runRoot(String action, String pending) {
-        showToast(rootAvailable ? pending : "Approve the Magisk root request");
-        SystemBridge.ActionCallback callback = (success, message) -> {
-            showToast(message);
-            refreshSystemState();
-        };
-        if ("toggle".equals(action)) bridge.toggleUsbNetwork(callback);
-        else bridge.recoveryAction(action, callback);
+    private void openOriginalHome() {
+        if (!bridge.openOriginalHome()) showToast("Original launcher is not available");
     }
 
     private void goBack() {
-        armedAction = -1;
         if (screen == Screen.RECOVERY) {
             screen = Screen.QUICK;
             selectedAction = 0;
@@ -512,7 +463,6 @@ final class ConsoleHomeView extends View {
     }
 
     private void toggleQuickPanel() {
-        armedAction = -1;
         if (screen == Screen.HOME) {
             screen = Screen.QUICK;
             selectedAction = 0;
