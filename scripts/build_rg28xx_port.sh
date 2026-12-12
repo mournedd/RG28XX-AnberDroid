@@ -4,22 +4,20 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: sudo scripts/build_rg28xx_port.sh --launcher-apk APK --magisk-apk APK --magisk-version VERSION --kernel-image KERNEL.gz --kernel-dtb RG28XX.dtb --mali-module mali_kbase.ko BASE_IMAGE RG28XX_FIRMWARE OUTPUT.img.gz
+Usage: sudo scripts/build_rg28xx_port.sh --launcher-apk APK --kernel-image KERNEL.gz --kernel-dtb RG28XX.dtb --mali-module mali_kbase.ko BASE_IMAGE RG28XX_FIRMWARE OUTPUT.img.gz
 
 BASE_IMAGE may be a raw .img or gzip-compressed .img.gz using the Andr36oid
 eight-partition layout. RG28XX_FIRMWARE should be an RG28XX stock raw image;
 only boot0, U-Boot and battery artwork are retained from it. The kernel, both
 DTB copies, and the matching Mali module must be supplied by the source build.
-The output includes an experimental Magisk patch with the supplied official APK.
-Working root requires a successful device-side Magisk boot and `su` test. It preserves
+Alpha.7: no Magisk. The image ships the stock (source-built) boot image only;
+see MAGISK.md. It preserves
 the complete V43 GPT and 8 GiB userdata partition required by native startup.
 EOF
 }
 
 USE_DONOR_KERNEL=0
 LAUNCHER_APK=
-MAGISK_APK=
-MAGISK_VERSION=
 KERNEL_IMAGE=
 KERNEL_DTB=
 MALI_MODULE=
@@ -32,16 +30,6 @@ while [ "$#" -gt 0 ]; do
         --launcher-apk)
             [ "$#" -ge 2 ] || { echo "ERROR: --launcher-apk requires a path" >&2; exit 2; }
             LAUNCHER_APK="$(realpath "$2")"
-            shift 2
-            ;;
-        --magisk-apk)
-            [ "$#" -ge 2 ] || { echo "ERROR: --magisk-apk requires a path" >&2; exit 2; }
-            MAGISK_APK="$(realpath "$2")"
-            shift 2
-            ;;
-        --magisk-version)
-            [ "$#" -ge 2 ] || { echo "ERROR: --magisk-version requires a value" >&2; exit 2; }
-            MAGISK_VERSION="$2"
             shift 2
             ;;
         --kernel-image)
@@ -85,8 +73,6 @@ CHECKSUM_OUTPUT="${OUTPUT}.sha256"
 MANIFEST_OUTPUT="${OUTPUT%.img.gz}.manifest.json"
 BOOT_OUTPUT="${OUTPUT%.img.gz}.stock-boot.img"
 BOOT_CHECKSUM_OUTPUT="${BOOT_OUTPUT}.sha256"
-MAGISK_BOOT_OUTPUT="${OUTPUT%.img.gz}.magisk-boot.img"
-MAGISK_BOOT_CHECKSUM_OUTPUT="${MAGISK_BOOT_OUTPUT}.sha256"
 VERIFICATION_OUTPUT="${OUTPUT%.img.gz}.verification.json"
 VERIFICATION_PARTIAL="${VERIFICATION_OUTPUT}.partial.$$"
 BOOTLOGO="$REPO_ROOT/assets/boot/rg28xx-anberdroid-bootlogo.bmp"
@@ -105,14 +91,6 @@ if [ ! -f "$DONOR_SOURCE" ] && [ ! -d "$DONOR_SOURCE" ]; then
 fi
 if [ -z "$LAUNCHER_APK" ] || [ ! -f "$LAUNCHER_APK" ]; then
     echo "ERROR: a built RG28XX Home APK is required via --launcher-apk" >&2
-    exit 2
-fi
-if [ -z "$MAGISK_APK" ] || [ ! -f "$MAGISK_APK" ]; then
-    echo "ERROR: an official Magisk APK is required via --magisk-apk" >&2
-    exit 2
-fi
-if [ -z "$MAGISK_VERSION" ]; then
-    echo "ERROR: the pinned Magisk release is required via --magisk-version" >&2
     exit 2
 fi
 if [ -z "$KERNEL_IMAGE" ] || [ ! -f "$KERNEL_IMAGE" ]; then
@@ -136,7 +114,7 @@ case "$OUTPUT" in
     *) echo "ERROR: output must end in .img.gz" >&2; exit 2 ;;
 esac
 for artifact in "$OUTPUT" "$CHECKSUM_OUTPUT" "$MANIFEST_OUTPUT" "$BOOT_OUTPUT" \
-    "$BOOT_CHECKSUM_OUTPUT" "$MAGISK_BOOT_OUTPUT" "$MAGISK_BOOT_CHECKSUM_OUTPUT" \
+    "$BOOT_CHECKSUM_OUTPUT" \
     "$VERIFICATION_OUTPUT"
 do
     if [ -e "$artifact" ]; then
@@ -173,8 +151,6 @@ MANIFEST_CREATED=0
 CHECKSUM_CREATED=0
 BOOT_CREATED=0
 BOOT_CHECKSUM_CREATED=0
-MAGISK_BOOT_CREATED=0
-MAGISK_BOOT_CHECKSUM_CREATED=0
 BUILD_COMPLETE=0
 
 cleanup() {
@@ -195,8 +171,6 @@ cleanup() {
         if [ "$OUTPUT_CREATED" = 1 ]; then rm -f "$OUTPUT"; fi
         if [ "$BOOT_CHECKSUM_CREATED" = 1 ]; then rm -f "$BOOT_CHECKSUM_OUTPUT"; fi
         if [ "$BOOT_CREATED" = 1 ]; then rm -f "$BOOT_OUTPUT"; fi
-        if [ "$MAGISK_BOOT_CHECKSUM_CREATED" = 1 ]; then rm -f "$MAGISK_BOOT_CHECKSUM_OUTPUT"; fi
-        if [ "$MAGISK_BOOT_CREATED" = 1 ]; then rm -f "$MAGISK_BOOT_OUTPUT"; fi
     fi
     rm -rf "$WORK"
 }
@@ -227,13 +201,13 @@ check_ext4() {
     fi
 }
 
-echo "[1/10] Validating repository port files"
+echo "[1/9] Validating repository port files"
 python3 "$SCRIPT_DIR/rg28xx_image.py" validate-tree --repo-root "$REPO_ROOT" >/dev/null
 
-echo "[2/10] Inflating the base image as a sparse raw file"
+echo "[2/9] Inflating the base image as a sparse raw file"
 python3 "$SCRIPT_DIR/rg28xx_image.py" inflate-sparse "$BASE_IMAGE" "$RAW" >/dev/null
 
-echo "[3/10] Installing RG28XX firmware plus source-built kernel and DTB"
+echo "[3/9] Installing RG28XX firmware plus source-built kernel and DTB"
 PREPARE_ARGS=(prepare-board --image "$RAW" --manifest "$BOARD_MANIFEST" --bootlogo "$BOOTLOGO" \
     --kernel-image "$KERNEL_IMAGE" --kernel-dtb "$KERNEL_DTB")
 if [ -f "$DONOR_SOURCE" ]; then
@@ -248,7 +222,7 @@ else
 fi
 python3 "$SCRIPT_DIR/rg28xx_image.py" "${PREPARE_ARGS[@]}" >/dev/null
 
-echo "[4/10] Mounting Android system, vendor, and product"
+echo "[4/9] Mounting Android system, vendor, and product"
 mkdir -p "$MNT_SYSTEM" "$MNT_VENDOR" "$MNT_PRODUCT"
 LOOP_SYSTEM="$(losetup --find --show --offset 289406976 --sizelimit 2147483648 "$RAW")"
 LOOP_VENDOR="$(losetup --find --show --offset 2436890624 --sizelimit 536870912 "$RAW")"
@@ -279,7 +253,7 @@ do
     fi
 done
 
-echo "[5/10] Applying the RG28XX Android hardware overlay"
+echo "[5/9] Applying the RG28XX Android hardware overlay"
 rm -f \
     "$VENDOR_ROOT/bin/rg34xx-boot-trim.sh" \
     "$VENDOR_ROOT/bin/rg34xx-default-home.sh" \
@@ -334,19 +308,14 @@ set_selinux u:object_r:system_file:s0 \
     "$PRODUCT_ROOT/app/RG28XXHome" \
     "$PRODUCT_ROOT/app/RG28XXHome/RG28XXHome.apk"
 
-mkdir -p "$PRODUCT_ROOT/app/Magisk"
-cp "$MAGISK_APK" "$PRODUCT_ROOT/app/Magisk/Magisk.apk"
-chown 0:0 "$PRODUCT_ROOT/app/Magisk" "$PRODUCT_ROOT/app/Magisk/Magisk.apk"
-chmod 0755 "$PRODUCT_ROOT/app/Magisk"
-chmod 0644 "$PRODUCT_ROOT/app/Magisk/Magisk.apk"
-set_selinux u:object_r:system_file:s0 \
-    "$PRODUCT_ROOT/app/Magisk" \
-    "$PRODUCT_ROOT/app/Magisk/Magisk.apk"
-
 python3 "$SCRIPT_DIR/rg28xx_image.py" patch-properties vendor "$VENDOR_ROOT/build.prop" >/dev/null
 python3 "$SCRIPT_DIR/rg28xx_image.py" patch-properties system "$SYSTEM_ROOT/build.prop" >/dev/null
 python3 "$SCRIPT_DIR/rg28xx_image.py" patch-properties product "$PRODUCT_ROOT/build.prop" >/dev/null
 python3 "$SCRIPT_DIR/rg28xx_image.py" patch-vintf "$VENDOR_ROOT/etc/vintf/manifest.xml" >/dev/null
+# Alpha.7: disable the donor's Android 12 keymint-service, which cannot link
+# on Android 11 and crash-loops every 5 s (upstream fix, see
+# scripts/apply_keymint_fix.py).
+python3 "$SCRIPT_DIR/apply_keymint_fix.py" "$VENDOR_ROOT" >/dev/null
 
 chown 0:0 "$VENDOR_ROOT/build.prop"
 chmod 0644 "$VENDOR_ROOT/build.prop"
@@ -381,7 +350,7 @@ losetup -d "$LOOP_PRODUCT"; LOOP_PRODUCT=
 losetup -d "$LOOP_VENDOR"; LOOP_VENDOR=
 losetup -d "$LOOP_SYSTEM"; LOOP_SYSTEM=
 
-echo "[6/10] Extracting the stock boot image for recovery"
+echo "[6/9] Extracting the stock boot image"
 python3 "$SCRIPT_DIR/rg28xx_image.py" extract-boot "$RAW" "$BOOT_OUTPUT" >/dev/null
 BOOT_CREATED=1
 BOOT_OUTPUT_DIR="$(dirname "$BOOT_OUTPUT")"
@@ -392,21 +361,8 @@ BOOT_OUTPUT_NAME="$(basename "$BOOT_OUTPUT")"
 )
 BOOT_CHECKSUM_CREATED=1
 
-echo "[7/10] Patching and installing Magisk $MAGISK_VERSION"
-PATCHED_BOOT="$WORK/magisk-patched.img"
-"$SCRIPT_DIR/patch_magisk_boot.sh" "$MAGISK_APK" "$BOOT_OUTPUT" "$PATCHED_BOOT"
-python3 "$SCRIPT_DIR/rg28xx_image.py" replace-boot "$RAW" "$PATCHED_BOOT" >/dev/null
-python3 "$SCRIPT_DIR/rg28xx_image.py" extract-boot "$RAW" "$MAGISK_BOOT_OUTPUT" >/dev/null
-MAGISK_BOOT_CREATED=1
-MAGISK_BOOT_OUTPUT_DIR="$(dirname "$MAGISK_BOOT_OUTPUT")"
-MAGISK_BOOT_OUTPUT_NAME="$(basename "$MAGISK_BOOT_OUTPUT")"
-(
-    cd "$MAGISK_BOOT_OUTPUT_DIR"
-    sha256sum "$MAGISK_BOOT_OUTPUT_NAME" > "${MAGISK_BOOT_OUTPUT_NAME}.sha256"
-)
-MAGISK_BOOT_CHECKSUM_CREATED=1
 
-echo "[8/10] Validating the full native startup layout"
+echo "[7/9] Validating the full native startup layout"
 LOOP_USERDATA="$(losetup --find --show --offset 3510632448 --sizelimit 8589934592 "$RAW")"
 check_ext4 "$LOOP_USERDATA"
 losetup -d "$LOOP_USERDATA"; LOOP_USERDATA=
@@ -423,20 +379,17 @@ python3 "$SCRIPT_DIR/verify_rg28xx_image.py" \
 python3 "$SCRIPT_DIR/validate_verification_report.py" "$VERIFICATION_PARTIAL"
 mv "$VERIFICATION_PARTIAL" "$VERIFICATION_OUTPUT"
 
-echo "[9/10] Compressing the flashable image"
+echo "[8/9] Compressing the flashable image"
 gzip -n -9 -c "$RAW" > "$PARTIAL_OUTPUT"
 mv "$PARTIAL_OUTPUT" "$OUTPUT"
 OUTPUT_CREATED=1
 
-echo "[10/10] Writing checksum and board manifest"
+echo "[9/9] Writing checksum and board manifest"
 python3 "$SCRIPT_DIR/rg28xx_image.py" finalize-manifest \
     --board-manifest "$BOARD_MANIFEST" \
     --source-image "$BASE_IMAGE" \
     --output-image "$OUTPUT" \
     --boot-image "$BOOT_OUTPUT" \
-    --magisk-boot "$MAGISK_BOOT_OUTPUT" \
-    --magisk-apk "$MAGISK_APK" \
-    --magisk-version "$MAGISK_VERSION" \
     --manifest "$MANIFEST_OUTPUT" >/dev/null
 MANIFEST_CREATED=1
 OUTPUT_DIR="$(dirname "$OUTPUT")"
@@ -453,6 +406,5 @@ echo "Checksum: $CHECKSUM_OUTPUT"
 echo "Manifest: $MANIFEST_OUTPUT"
 echo "Stock boot: $BOOT_OUTPUT"
 echo "Stock boot checksum: $BOOT_CHECKSUM_OUTPUT"
-echo "Magisk boot: $MAGISK_BOOT_OUTPUT"
-echo "Magisk boot checksum: $MAGISK_BOOT_CHECKSUM_OUTPUT"
 echo "Verification: $VERIFICATION_OUTPUT"
+
