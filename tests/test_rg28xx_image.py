@@ -645,6 +645,13 @@ class HardwareFixTests(unittest.TestCase):
         self.assertIn("--enable AXP2202_POWER", builder)
         self.assertIn("CONFIG_AXP2202_POWER=y", builder)
         self.assertIn("0008-rg28xx-axp2202-power-wiring.patch", builder)
+        self.assertIn("0009-rg28xx-axp2202-usb-type-4.9.patch", builder)
+        # Patch 0009 adapts the vendored USB supply to the pinned 4.9
+        # power_supply API: no POWER_SUPPLY_PROP_USB_TYPE there, so the
+        # SDP/DCP answer gpio_power needs becomes an internal helper.
+        adapt = (REPO_ROOT / "kernel/patches/0009-rg28xx-axp2202-usb-type-4.9.patch").read_text()
+        self.assertIn("axp2202_usb_is_sdp_type", adapt)
+        self.assertIn("-\tcase POWER_SUPPLY_PROP_USB_TYPE:", adapt)
         # Stock charge contract asserted in the compiled DTB: 4100 mV
         # charge target, 1500 mA charge currents, 3000 mAh capacity.
         self.assertIn('"pmu_init_chgvol": 0x1004', builder)
