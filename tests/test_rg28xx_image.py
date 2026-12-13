@@ -598,19 +598,20 @@ class HardwareFixTests(unittest.TestCase):
 
     def test_alpha7_stock_panel_timings_and_no_magisk(self) -> None:
         builder = (REPO_ROOT / "scripts/build_rg28xx_kernel.sh").read_text()
-        # Stock/Knulli timings restored: patch 0002 (66/606/frm=1) is gone
-        # and the build asserts the stock values in the compiled DTB.
+        # Patch 0002 itself stays gone, but alpha.14 (see
+        # ALPHA14.md) proved its values were the genuine stock
+        # ones all along: both DTBs inside the stock BaseOS image
+        # carry hbp 66 / ht 606 / frm 1, and patch 0021 now sets
+        # exactly those fields over the Knulli U-Boot DTS values
+        # (56 / 586 / 0) the alpha.12 contract used.
         self.assertFalse((REPO_ROOT / "kernel/patches/0002-rg28xx-stock-panel-timing.patch").exists())
-        # Alpha.13 supersedes the stock timing assertions: the
-        # build now asserts the mainline ST7701 RG28XX mode
-        # (hbp 24, ht 544) -- see test_alpha13 below / ALPHA13.md.
-        self.assertIn('"lcd_hbp": 0x18', builder)
-        self.assertIn('"lcd_ht": 0x220', builder)
-        self.assertIn('"lcd_frm": 0', builder)
+        self.assertIn('"lcd_hbp": 0x42', builder)
+        self.assertIn('"lcd_ht": 0x25e', builder)
+        self.assertIn('"lcd_frm": 1', builder)
         # Patched-DTS hash: stock + 0004 (alpha.7) + 0010 (alpha.9)
-        # + 0011 (alpha.10) + 0014/0015 (alpha.11) + 0020
-        # (alpha.13 mainline timings).
-        self.assertIn("7b92fe811ecd9a86dd9b5adb61df14499c499c0099b5f1a8556627a0acb3c99b", builder)
+        # + 0011 (alpha.10) + 0014/0015 (alpha.11) + 0021
+        # (alpha.14 true-stock timings).
+        self.assertIn("6edbbd20735cf651b86d9a6dbe4263701e5c8b5eed406dc566cb591bd3bf994f", builder)
         self.assertIn("x-powers,axp2202", builder)
         # Magisk is fully removed from the build path.
         self.assertFalse((REPO_ROOT / "scripts/patch_magisk_boot.sh").exists())
@@ -785,7 +786,7 @@ class HardwareFixTests(unittest.TestCase):
         self.assertIn("0013-rg28xx-alpha11-dclk-self-report.patch", builder)
         self.assertIn("0016-rg28xx-alpha11-revert-lcd-div.patch", builder)
         self.assertIn(
-            "EXPECTED_DTS_SHA256=7b92fe811ecd9a86dd9b5adb61df14499c499c0099b5f1a8556627a0acb3c99b",
+            "EXPECTED_DTS_SHA256=6edbbd20735cf651b86d9a6dbe4263701e5c8b5eed406dc566cb591bd3bf994f",
             builder,
         )
         self_report = (REPO_ROOT / "kernel/patches/0013-rg28xx-alpha11-dclk-self-report.patch").read_text()
@@ -800,10 +801,10 @@ class HardwareFixTests(unittest.TestCase):
         option_c = (REPO_ROOT / "kernel/patches/0018-rg28xx-alpha11-option-c-fallback-tcon-div.patch").read_text()
         self.assertIn("+{LCD_IF_HV, 12, 1, 1, 0},", option_c.replace("\t", ""))
         # The compiled-DTB assertions pin every display field
-        # (alpha.13: the mainline timing set, see the alpha.13
-        # test; polarity/frm fields unchanged from stock).
-        for marker in ('"lcd_ht": 0x220', '"lcd_dclk_freq": 0x16',
-                       '"lcd_hv_if": 0', '"lcd_vt": 0x2ba',
+        # (alpha.14: the true stock timing set, see the alpha.14
+        # test; polarity/clk_phase fields unchanged from stock).
+        for marker in ('"lcd_ht": 0x25e', '"lcd_dclk_freq": 0x18',
+                       '"lcd_hv_if": 0', '"lcd_vt": 0x2ae',
                        '"lcd_hv_sync_polarity": 0', "lcd_hv_smode"):
             self.assertIn(marker, builder)
         # Patch 0014: gpio_power_supply returns to its stock/donor
@@ -897,7 +898,7 @@ class HardwareFixTests(unittest.TestCase):
         self.assertIn("0018-rg28xx-alpha11-option-c-fallback-tcon-div.patch", builder)
         self.assertNotIn("0017-rg28xx-alpha11-dclk48-timings.patch", builder)
         self.assertIn(
-            "EXPECTED_DTS_SHA256=7b92fe811ecd9a86dd9b5adb61df14499c499c0099b5f1a8556627a0acb3c99b",
+            "EXPECTED_DTS_SHA256=6edbbd20735cf651b86d9a6dbe4263701e5c8b5eed406dc566cb591bd3bf994f",
             builder,
         )
         # The boot animation is re-authored at the panel's real
@@ -937,25 +938,20 @@ class HardwareFixTests(unittest.TestCase):
         self.assertIn("STARTUP_LAYOUT_VALID=1", doc)
 
     def test_alpha13_mainline_timings_and_bootlogo(self) -> None:
-        # Alpha.13 (see ALPHA13.md). Run #36 reached the launcher
-        # (BOOT_COMPLETED, no ProfileManagerService crash, dclk
-        # self-report 24000000/24000000) but the picture stayed
-        # wavy/blurry and short of full-frame, and the bootloader
-        # bootlogo rendered doubled. The forensic comparison found
-        # our stock BSP totals are the ONLY complete timing set
-        # that differs from the panel vendor's own data: the
-        # ST7701 init stream's PORCTRL encodes mainline's vertical
-        # structure (VBP 16 / VFP 2), not the BSP's (26 / 14).
-        # Alpha.13 adopts the mainline panel-sitronix-st7701
-        # rg28xx_mode wholesale, in BSP fields (porches include
-        # the sync width): DTS patch 0020 + clk patch 0019.
+        # Alpha.13 (see ALPHA13.md) adopted the mainline
+        # panel-sitronix-st7701 rg28xx_mode (DTS patch 0020 + clk
+        # patch 0019) and re-authored the bootlogo in the stock
+        # file format. Run #37 REJECTED the mainline timings on
+        # hardware, and alpha.14 supersedes them (see the alpha.14
+        # test below / ALPHA14.md): patches 0019/0020 stay in the
+        # tree as the record of the experiment but are no longer
+        # applied. The bootlogo half of alpha.13 stands: the
+        # asset's geometry is byte-identical to the stock file
+        # extracted from the BaseOS image (480x640, 24-bit,
+        # uncompressed, 921654 bytes), installed with no rotation.
         builder = (REPO_ROOT / "scripts/build_rg28xx_kernel.sh").read_text()
-        self.assertIn("0019-rg28xx-alpha13-tcon-div-13.patch", builder)
-        self.assertIn("0020-rg28xx-alpha13-mainline-timings.patch", builder)
-        self.assertIn(
-            "EXPECTED_DTS_SHA256=7b92fe811ecd9a86dd9b5adb61df14499c499c0099b5f1a8556627a0acb3c99b",
-            builder,
-        )
+        self.assertNotIn("0019-rg28xx-alpha13-tcon-div-13.patch", builder)
+        self.assertNotIn("0020-rg28xx-alpha13-mainline-timings.patch", builder)
         div = (REPO_ROOT / "kernel/patches/0019-rg28xx-alpha13-tcon-div-13.patch").read_text()
         self.assertIn("-{LCD_IF_HV, 12, 1, 1, 0},", div.replace("\t", ""))
         self.assertIn("+{LCD_IF_HV, 13, 1, 1, 0},", div.replace("\t", ""))
@@ -966,16 +962,6 @@ class HardwareFixTests(unittest.TestCase):
                        "+lcd_vt = <0x2ba>;", "+lcd_vbp = <0x38>;",
                        "+lcd_vspw = <0x28>;"):
             self.assertIn(marker, flat)
-        for marker in ('"lcd_hbp": 0x18', '"lcd_ht": 0x220',
-                       '"lcd_dclk_freq": 0x16', '"lcd_hspw": 0x04',
-                       '"lcd_vbp": 0x38', '"lcd_vt": 0x2ba',
-                       '"lcd_vspw": 0x28', '"lcd_hv_clk_phase": 0',
-                       '"lcd_hv_sync_polarity": 0', '"lcd_frm": 0'):
-            self.assertIn(marker, builder)
-        # The bootlogo is re-authored in the vendor convention
-        # (BaseOS devices.json: 480x640, pre-turned): 24-bit
-        # uncompressed, exactly the panel's scanout geometry,
-        # installed with no rotation.
         asset = REPO_ROOT / "assets/boot/rg28xx-anberdroid-bootlogo.bmp"
         data = asset.read_bytes()
         self.assertEqual(len(data), 921654)
@@ -992,6 +978,54 @@ class HardwareFixTests(unittest.TestCase):
         self.assertIn("tcon_div(13)", doc)
         self.assertIn("dclk(22153846)", doc)
         self.assertIn("480x640", doc)
+
+    def test_alpha14_true_stock_timings(self) -> None:
+        # Alpha.14 (see ALPHA14.md). Run #37 rejected alpha.13's
+        # mainline timings on hardware: the bootlogo tiled two
+        # side-by-side, the boot animation tiled 2x2, and the
+        # picture stayed wavy. The trigger for this round was the
+        # user's observation that the FIRST (bootloader-stage)
+        # logo renders clean while the later stages do not --
+        # and parsing both DTBs inside the stock BaseOS image
+        # proved why: the boot_package DTB (bootloader stage) and
+        # the boot.img DTB (Anbernic's shipping kernel) BOTH carry
+        # lcd_ht=606, lcd_hbp=66, lcd_frm=1, while our pinned DTS
+        # source is Knulli's U-Boot DTS with 586/56/0 -- values no
+        # stock stage ever used. Alpha.14 adopts the true stock
+        # set via DTS patch 0021 (exactly three fields over the
+        # re-derived alpha.12 chain, whose hash returns to
+        # b8d6ebd8... before 0021 is applied), keeps tcon_div=12
+        # (patch 0018) for a true 24 MHz pixel clock, and keeps
+        # lcd_hv_clk_phase at the stock 0: the phase flip is the
+        # documented next single-variable test, not this build.
+        builder = (REPO_ROOT / "scripts/build_rg28xx_kernel.sh").read_text()
+        self.assertIn("0018-rg28xx-alpha11-option-c-fallback-tcon-div.patch", builder)
+        self.assertIn("0021-rg28xx-alpha14-stock-timings.patch", builder)
+        self.assertIn(
+            "EXPECTED_DTS_SHA256=6edbbd20735cf651b86d9a6dbe4263701e5c8b5eed406dc566cb591bd3bf994f",
+            builder,
+        )
+        timings = (REPO_ROOT / "kernel/patches/0021-rg28xx-alpha14-stock-timings.patch").read_text()
+        flat = timings.replace("\t", "")
+        for marker in ("-lcd_hbp = <0x38>;", "+lcd_hbp = <0x42>;",
+                       "-lcd_ht = <0x24a>;", "+lcd_ht = <0x25e>;",
+                       "-lcd_frm = <0x00>;", "+lcd_frm = <0x01>;"):
+            self.assertIn(marker, flat)
+        # Nothing else in the timing contract moves: dclk stays
+        # 24, the vertical set stays stock, clk_phase stays 0.
+        for marker in ('"lcd_hbp": 0x42', '"lcd_ht": 0x25e',
+                       '"lcd_frm": 1', '"lcd_dclk_freq": 0x18',
+                       '"lcd_hspw": 0x06', '"lcd_vbp": 0x1a',
+                       '"lcd_vt": 0x2ae', '"lcd_vspw": 0x06',
+                       '"lcd_hv_clk_phase": 0',
+                       '"lcd_hv_sync_polarity": 0'):
+            self.assertIn(marker, builder)
+        doc = (REPO_ROOT / "ALPHA14.md").read_text()
+        self.assertIn("606", doc)
+        self.assertIn("boot_package", doc)
+        self.assertIn("b8d6ebd8", doc)
+        self.assertIn("lcd_hv_clk_phase", doc)
+        self.assertIn("BOOT_COMPLETED", doc)
 
     def test_keymint_fix_script_disables_donor_service(self) -> None:
         script = (REPO_ROOT / "scripts/apply_keymint_fix.py").read_text()

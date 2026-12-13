@@ -1299,14 +1299,18 @@ def prepare_board(
             }
         )
 
-    # Alpha.13: the bootlogo asset is now authored in the vendor
-    # convention for this device (BaseOS devices.json: RG28XX
-    # bootlogo_width=480, bootlogo_height=640, panel pre-turned):
-    # a 480x640, 24-bit, uncompressed BMP holding exactly the
-    # pixels the portrait panel scans out. It is installed as-is;
-    # the previous 640x480 32-bit BI_BITFIELDS file plus the
-    # install-time 180-degree rotation produced the doubled logo
-    # seen in the run #36 video (see ALPHA13.md).
+    # Alpha.13: the bootlogo asset is authored in the vendor
+    # convention for this device: a 480x640, 24-bit, uncompressed
+    # BMP holding exactly the pixels the portrait panel scans
+    # out, installed as-is. Alpha.14 verified the format against
+    # the stock file itself, extracted from the BaseOS image's
+    # boot-resource (480x640, 24-bit, BI_RGB, 921654 bytes --
+    # geometry-identical to this asset), and root-caused the
+    # doubled logo of runs #36/#37 to the reserved-FB handoff
+    # re-timing, not the file: the tiling changed whenever the
+    # kernel DTB timing set changed, with this file and the
+    # bootloader held constant. Alpha.14's stock-identical
+    # kernel timings remove the re-timing (see ALPHA14.md).
     bootlogo = validate_bmp(selected_bootlogo, 480, 640, 24)
     donor_hashes["bootlogo_source"] = sha256_bytes(bootlogo)
     donor_hashes["bootlogo_installed"] = sha256_bytes(bootlogo)
@@ -1820,6 +1824,26 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
     if missing_alpha13:
         raise PortError(
             f"ALPHA13.md is missing required content: {', '.join(missing_alpha13)}"
+        )
+
+    # Alpha.14: the forensic document must stay with the changes it
+    # justifies (the true stock timing set -- ht 606 / hbp 66 /
+    # frm 1 from both DTBs in the stock BaseOS image, boot_package
+    # included -- via patch 0021, the alpha.12 chain re-derived to
+    # b8d6ebd8..., and lcd_hv_clk_phase held at 0 as the next
+    # single-variable test).
+    alpha14_doc = (repo_root / "ALPHA14.md").read_text(encoding="utf-8")
+    alpha14_markers = (
+        "BOOT_COMPLETED",
+        "606",
+        "boot_package",
+        "b8d6ebd8",
+        "lcd_hv_clk_phase",
+    )
+    missing_alpha14 = [marker for marker in alpha14_markers if marker not in alpha14_doc]
+    if missing_alpha14:
+        raise PortError(
+            f"ALPHA14.md is missing required content: {', '.join(missing_alpha14)}"
         )
     return {"status": "PASS", "target": "Anbernic RG28XX", "files_checked": len(required)}
 

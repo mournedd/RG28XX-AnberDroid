@@ -16,7 +16,7 @@ DTS_SOURCE="$(realpath "$3")"
 OUTPUT_DIR="$(realpath -m "$4")"
 EXPECTED_COMMIT=0cd0547ea405b84b5b60fbc92978ac1bc2b68055
 EXPECTED_DTS_SOURCE_SHA256=0f40677ff8a4440af8e105b2be433b1aec0e04258cbc0c53c4f05f7c458698dd
-EXPECTED_DTS_SHA256=7b92fe811ecd9a86dd9b5adb61df14499c499c0099b5f1a8556627a0acb3c99b
+EXPECTED_DTS_SHA256=6edbbd20735cf651b86d9a6dbe4263701e5c8b5eed406dc566cb591bd3bf994f
 
 [ -d "$KERNEL_SOURCE/.git" ] || { echo "ERROR: kernel source is not a Git checkout" >&2; exit 2; }
 [ -x "${TOOLCHAIN_PREFIX}gcc" ] || { echo "ERROR: cross compiler not found: ${TOOLCHAIN_PREFIX}gcc" >&2; exit 2; }
@@ -114,17 +114,14 @@ patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0012-rg28xx
 patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0013-rg28xx-alpha11-dclk-self-report.patch"
 patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0016-rg28xx-alpha11-revert-lcd-div.patch"
 patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0018-rg28xx-alpha11-option-c-fallback-tcon-div.patch"
-# Alpha.13: patch 0019 moves the clk_tbl HV row's tcon_div 12 -> 13
-# to serve the mainline ST7701 timing set adopted by DTS patch 0020
-# (see ALPHA13.md). The request math stays honest: lcd_dclk_freq=22
-# x tcon_div 13 = 286, which the PLL table rounds to its 288 MHz
-# floor, so the real pixel clock is 288/13 = 22.154 MHz -- the
-# closest this clock tree can get to mainline's 22.325 MHz for this
-# panel (div 12 would give 24.0 MHz, 7.5% high). The 0013
-# self-report will print tcon_clk(288000000) / tcon_div(13) =
-# dclk(22153846), target(22000000); that 0.7% quantisation gap is
-# expected and documented in ALPHA13.md.
-patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0019-rg28xx-alpha13-tcon-div-13.patch"
+# Alpha.13's patch 0019 (tcon_div 12 -> 13) is intentionally NOT
+# applied: it existed only to serve alpha.13's mainline timing set
+# (DTS patch 0020), which run #37 REJECTED on hardware (see
+# ALPHA14.md). Alpha.14 keeps patch 0018's tcon_div=12, so the
+# pixel clock stays a true 24 MHz at lcd_dclk_freq=24 (24 x 12 =
+# 288, an exact PLL table rate), and the 0013 self-report prints
+# tcon_clk(288000000) / tcon_div(12) = dclk(24000000),
+# target(24000000), exactly as in run #36.
 # Alpha.7: patch 0002 (lcd_hbp 66 / lcd_ht 606 / lcd_frm 1) is intentionally
 # NOT applied. Those values are not the stock RG28XX timings: the pinned
 # Knulli/stock DTS ships lcd_hbp=56, lcd_ht=586, lcd_frm=0 (24 MHz dclk,
@@ -142,7 +139,7 @@ patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0004-rg28xx-legacy-au
 # two of the three clocks the pinned sun50iw9 codec driver requires
 # (pll_audio, pll_audiox4, codec_4x) and no vcc33_audio supply, so its
 # probe failed -ENOENT; and codec_plat had no reg resource for the
-# cpudai driver. The patched-DTS hash above covers 0004 + 0010 + 0011 + 0014 + 0015.
+# cpudai driver. The patched-DTS hash above covers 0004 + 0010 + 0011 + 0014 + 0015 + 0021.
 patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0010-rg28xx-alpha9-dts-fixes.patch"
 # Alpha.10: patch 0011 completes the acin fix alpha.9 started. Enabling
 # gpio_power_supply exposed that the three PMU detect-GPIO properties
@@ -167,7 +164,7 @@ patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0011-rg28xx-alpha10-a
 # (AXP2202_COMM_STAT0). Alpha.11 restores that configuration and
 # hardens the vendored axp2202_usb_power.c so a vbus-det GPIO
 # failure can never unregister the USB supply again. The patched-DTS
-# hash above covers 0004 + 0010 + 0011 + 0014 + 0015 (alpha.12: no 0017; see ALPHA12.md).
+# hash above covers 0004 + 0010 + 0011 + 0014 + 0015 + 0021 (see ALPHA14.md).
 patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0014-rg28xx-alpha11-gpio-power-off.patch"
 # Alpha.11: patch 0015 fixes the same six-cell disease in the codec
 # node: gpio-spk (the speaker-amp enable) carried only three argument
@@ -176,20 +173,26 @@ patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0014-rg28xx-alpha11-g
 # fell back to gpio-spk:0 -- the speaker amp could never be enabled
 # even though the card registered. 0015 pads it to the full six-cell
 # form, the last short GPIO specifier in the tree. The patched-DTS
-# hash above covers 0004 + 0010 + 0011 + 0014 + 0015 (alpha.12: no 0017; see ALPHA12.md).
+# hash above covers 0004 + 0010 + 0011 + 0014 + 0015 + 0021 (see ALPHA14.md).
 patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0015-rg28xx-alpha11-codec-gpio-spk-cells.patch"
 # Alpha.11: patch 0017 was the DTS half of the Option A display
 # fix (lcd_dclk_freq 24 -> 48 and lcd_ht 586 -> 1172). Alpha.12
 # supersedes Option A with Option C (patch 0018, tcon_div 6->12;
 # see ALPHA12.md), which restores the stock totals, so 0017 is no
-# longer applied. Alpha.13 supersedes the stock totals with the
-# mainline panel-sitronix-st7701 RG28XX mode (see ALPHA13.md):
-# patch 0020 sets lcd_dclk_freq=22, lcd_ht=544, lcd_hbp=24,
-# lcd_hspw=4, lcd_vt=698, lcd_vbp=56, lcd_vspw=40 (BSP porch fields
-# include the sync width, per disp_al_tcon.c). The patched-DTS
-# hash above covers 0004 + 0010 + 0011 + 0014 + 0015 + 0020
-# (no 0017).
-patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0020-rg28xx-alpha13-mainline-timings.patch"
+# longer applied. Alpha.13's mainline timing set (patch 0020) is
+# likewise no longer applied: run #37 rejected it on hardware
+# (see ALPHA14.md). Alpha.14 instead corrects the one place the
+# alpha.12 contract was never actually stock: the pinned DTS
+# source is Knulli's U-Boot DTS, whose lcd0 carries ht=586,
+# hbp=56, frm=0 -- but BOTH DTBs inside the stock BaseOS image
+# (the boot_package DTB the bootloader runs, and the boot.img DTB
+# Anbernic's shipping kernel runs) carry ht=606, hbp=66, frm=1,
+# as does muOS on hbp/frm. Patch 0021 sets exactly those three
+# fields to the true stock values, so the kernel timing contract
+# is now identical, field for field, to the one the stock product
+# uses in both of its stages. The patched-DTS hash above covers
+# 0004 + 0010 + 0011 + 0014 + 0015 + 0021 (no 0017, no 0020).
+patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0021-rg28xx-alpha14-stock-timings.patch"
 printf '%s  %s\n' "$EXPECTED_DTS_SHA256" "$DTS_SOURCE" | sha256sum --check --strict
 
 export ARCH=arm64
@@ -311,28 +314,32 @@ import sys
 
 text = Path(sys.argv[1]).read_text()
 expected = {
-    # Display contract: alpha.13 adopts the mainline
-    # panel-sitronix-st7701 RG28XX mode wholesale, expressed in
-    # BSP fields (see ALPHA13.md): dclk 22 MHz (real 22.154 MHz
-    # via patch 0019's tcon_div 13), ht 544, hbp 24 (= sync 4 +
-    # back porch 20), hspw 4, vt 698, vbp 56 (= sync 40 + back
-    # porch 16), vspw 40. frm/clk_phase/sync_polarity stay at the
-    # stock 0 (mainline's negative-polarity flags equal BSP
-    # polarity 0; clk_phase 0 is the documented next single-
-    # variable test if the picture is still soft). Asserting
+    # Display contract: alpha.14 restores the TRUE stock timing
+    # set -- the one carried by both DTBs inside the stock BaseOS
+    # image (boot_package DTB and boot.img DTB, parsed directly
+    # from the image; see ALPHA14.md): dclk 24 MHz (real 24 MHz
+    # via patch 0018's tcon_div 12), ht 606, hbp 66 (= sync 6 +
+    # back porch 60), hspw 6, vt 686, vbp 26 (= sync 6 + back
+    # porch 20), vspw 6, frm 1. The pinned Knulli U-Boot DTS's
+    # ht 586 / hbp 56 / frm 0 (the alpha.12 contract) turned out
+    # never to have been Anbernic's kernel values at all.
+    # clk_phase/sync_polarity stay at the stock 0 -- every
+    # known-good config for this panel uses 0; the clk_phase
+    # flip remains the documented next single-variable test if
+    # the picture is still soft on the stock set. Asserting
     # every field means a silent timing/polarity drift can no
     # longer pass the build.
-    "lcd_hbp": 0x18,
-    "lcd_ht": 0x220,
-    "lcd_frm": 0,
-    "lcd_dclk_freq": 0x16,
+    "lcd_hbp": 0x42,
+    "lcd_ht": 0x25e,
+    "lcd_frm": 1,
+    "lcd_dclk_freq": 0x18,
     "lcd_x": 0x1e0,
     "lcd_y": 0x280,
     "lcd_hv_if": 0,
-    "lcd_hspw": 0x04,
-    "lcd_vbp": 0x38,
-    "lcd_vt": 0x2ba,
-    "lcd_vspw": 0x28,
+    "lcd_hspw": 0x06,
+    "lcd_vbp": 0x1a,
+    "lcd_vt": 0x2ae,
+    "lcd_vspw": 0x06,
     "lcd_hv_clk_phase": 0,
     "lcd_hv_sync_polarity": 0,
     "lcd_gamma_en": 0,
