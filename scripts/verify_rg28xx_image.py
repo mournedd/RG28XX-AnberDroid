@@ -29,9 +29,19 @@ from rg28xx_image import (
     BootImage,
     PortError,
     SunxiPackage,
+    parse_newc,
     record_compact_layout,
     record_full_layout,
     verify_android_layout,
+)
+
+from adaptive_boot import (
+    ENV_DATA_SIZE,
+    ENV_OFFSET,
+    AdaptiveError,
+    parse_env_blob,
+    read_lcd_fields,
+    state_from_env,
 )
 
 
@@ -108,6 +118,116 @@ def mounted_stat(root: Path, relative: str, mode: str, context: str) -> dict[str
     return parse_debugfs_stat(result.stdout, mode, context, relative)
 
 
+def verify_adaptive_boot(
+    image: Path,
+    partitions: dict[str, Path],
+    boot: BootImage,
+    source_dtb: bytes,
+) -> dict[str, object]:
+    """Adaptive-boot checks (only for --adaptive-boot builds).
+
+    Asserts the INTEGRATION.md contract on the finished image: the
+    bundle is present and self-consistent, both DTB locations carry
+    the safe variant the bundle declares, the env state is the
+    disarmed locked default, and the ramdisk's first stage is the
+    Mini-OS with the native init preserved as /init.android.
+    """
+    vendor = partitions["appfs"]
+    manifest = json.loads(
+        mounted_read(vendor, "/etc/adaptive-boot/bundle-manifest.json")
+    )
+    mounted_stat(
+        vendor, "/etc/adaptive-boot/bundle-manifest.json",
+        "0644", "u:object_r:vendor_configs_file:s0",
+    )
+    helper = mounted_read(vendor, "/bin/adaptive-boot-env")
+    mounted_stat(
+        vendor, "/bin/adaptive-boot-env",
+        "0755", "u:object_r:vendor_file:s0",
+    )
+    if not helper.startswith(b"\x7fELF"):
+        raise PortError("adaptive-boot-env in the finished image is not an ELF binary")
+    profile = json.loads(
+        mounted_read(vendor, "/etc/adaptive-boot/profiles/rg28xx.json")
+    )
+    if manifest.get("profile") != profile.get("id"):
+        raise PortError("adaptive bundle manifest/profile mismatch")
+    safe = manifest.get("safe_variant")
+    variants = manifest.get("variants", {})
+    if safe not in variants:
+        raise PortError("adaptive bundle has no safe variant entry")
+    if manifest.get("default_state") != "locked" or (
+        manifest.get("default_locked_variant") != safe
+    ):
+        raise PortError("adaptive bundle does not default to locked safe variant")
+    if manifest.get("env_helper_present") is not True:
+        raise PortError("adaptive bundle claims no env helper is present")
+
+    for variant_id, entry in variants.items():
+        dtb = mounted_read(
+            vendor, f"/etc/adaptive-boot/variants/{variant_id}/boot-dtb.bin"
+        )
+        package_data = mounted_read(
+            vendor, f"/etc/adaptive-boot/variants/{variant_id}/sunxi-package.bin"
+        )
+        if hashlib.sha256(dtb).hexdigest() != entry["boot_dtb_sha256"]:
+            raise PortError(f"adaptive variant {variant_id}: boot DTB hash mismatch")
+        if hashlib.sha256(package_data).hexdigest() != entry["sunxi_package_sha256"]:
+            raise PortError(f"adaptive variant {variant_id}: sunxi-package hash mismatch")
+        if SunxiPackage(package_data).rg28xx_dtb() != dtb:
+            raise PortError(
+                f"adaptive variant {variant_id}: package DTB != boot DTB"
+            )
+        if read_lcd_fields(dtb) != entry["fields"]:
+            raise PortError(f"adaptive variant {variant_id}: DTB fields != manifest")
+
+    # The image's active configuration (both locations, already proven
+    # equal to the source DTB above) must be the safe variant.
+    if hashlib.sha256(source_dtb).hexdigest() != variants[safe]["boot_dtb_sha256"]:
+        raise PortError("finished image's active DTB is not the safe variant")
+
+    # Env state: the disarmed locked default, CRC-valid, in the
+    # measured 128 KiB data area at the start of the env partition.
+    with image.open("rb") as stream:
+        stream.seek(ENV_OFFSET)
+        env_blob = stream.read(ENV_DATA_SIZE)
+    env = parse_env_blob(env_blob)
+    state = state_from_env(env)
+    if state is None:
+        raise PortError("finished image has no adaptive_boot env state")
+    if state["status"] != "locked" or state["locked_profile"] != safe \
+            or state["current"] != safe or state["attempts"] != 0 \
+            or state["candidates"]:
+        raise PortError(f"finished image's adaptive env state is not disarmed/locked: {state}")
+
+    # Ramdisk shape: /init is the Mini-OS (byte-identical to the
+    # vendor helper -- one binary, two postings), /init.android is
+    # the preserved native handoff init.
+    import zlib as _zlib
+
+    decompressor = _zlib.decompressobj(16 + _zlib.MAX_WBITS)
+    cpio_data = decompressor.decompress(boot.ramdisk)
+    if not decompressor.eof:
+        raise PortError("boot ramdisk gzip member is truncated")
+    entries = {entry["name"]: entry for entry in parse_newc(cpio_data)}
+    if "init" not in entries or "init.android" not in entries:
+        raise PortError("boot ramdisk lacks the Mini-OS /init + /init.android pair")
+    if bytes(entries["init"]["body"]) != helper:
+        raise PortError("ramdisk Mini-OS differs from the vendor adaptive-boot-env")
+    if not bytes(entries["init.android"]["body"]).startswith(b"\x7fELF"):
+        raise PortError("/init.android is not the native ELF init")
+
+    return {
+        "bundle_profile": manifest["profile"],
+        "safe_variant": safe,
+        "variants_verified": sorted(variants),
+        "env_state": "locked",
+        "env_locked_variant": safe,
+        "minios_ramdisk": True,
+        "env_helper_bytes": len(helper),
+    }
+
+
 def verify_image(
     image: Path,
     kernel_image: Path,
@@ -116,6 +236,7 @@ def verify_image(
     repo_root: Path,
     work_dir: Path,
     allow_compact_userdata: bool = False,
+    adaptive_boot: bool = False,
 ) -> dict[str, object]:
     if allow_compact_userdata:
         if image.stat().st_size >= EXPECTED_RAW_BYTES:
@@ -317,11 +438,17 @@ def verify_image(
             f"{frame_width}x{frame_height}"
         )
 
+    adaptive_report = None
+    if adaptive_boot:
+        adaptive_report = verify_adaptive_boot(image, partitions, boot, source_dtb)
+
     mount_report = (
         record_compact_layout(image)
         if allow_compact_userdata
         else record_full_layout(image)
     )
+    if adaptive_report is not None:
+        mount_report["adaptive_boot"] = adaptive_report
     mount_report.update(
         {
             "status": "PASS",
@@ -354,6 +481,12 @@ def main() -> int:
         help="verify a compact image built with --compact-userdata-mib "
         "(patched native handoff, smaller userdata at the end of the image)",
     )
+    parser.add_argument(
+        "--adaptive-boot",
+        action="store_true",
+        help="also verify the adaptive-boot bundle, env state and "
+        "Mini-OS ramdisk (only for builds made with --adaptive-boot)",
+    )
     args = parser.parse_args()
     try:
         result = verify_image(
@@ -364,8 +497,9 @@ def main() -> int:
             args.repo_root.resolve(),
             args.work_dir,
             allow_compact_userdata=args.allow_compact_userdata,
+            adaptive_boot=args.adaptive_boot,
         )
-    except (OSError, PortError, subprocess.CalledProcessError) as error:
+    except (OSError, PortError, AdaptiveError, subprocess.CalledProcessError) as error:
         parser.exit(2, f"ERROR: {error}\n")
     args.output.write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, indent=2))
