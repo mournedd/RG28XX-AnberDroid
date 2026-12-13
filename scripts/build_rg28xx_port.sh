@@ -19,11 +19,23 @@ produces the opt-in compact variant described in COMPACT.md: the native
 handoff's userdata minimum is patched to match, userdata is shrunk to MIB,
 and the GPT ends at the compacted userdata. Compact images still require a
 physical card of at least 12 GB.
+
+With --adaptive-boot --adaptive-boot-env BINARY the build instead produces
+the opt-in Adaptive Boot variant described in ADAPTIVE_BOOT.md: the DTB is
+normalised to the safe (true-stock timing) variant, the profile bundle is
+installed into /vendor/etc/adaptive-boot, the compiled Mini-OS binary
+(BINARY, built from adaptive-boot/src/) becomes the boot ramdisk's
+first-stage /init (the native init is preserved as /init.android) and is
+also installed as /vendor/bin/adaptive-boot-env, and the env partition is
+seeded with the disarmed, locked-safe-variant state. Without the flag the
+build is unchanged in every byte.
 EOF
 }
 
 USE_DONOR_KERNEL=0
 COMPACT_USERDATA_MIB=
+ADAPTIVE_BOOT=0
+ADAPTIVE_BOOT_ENV=
 LAUNCHER_APK=
 KERNEL_IMAGE=
 KERNEL_DTB=
@@ -33,6 +45,15 @@ while [ "$#" -gt 0 ]; do
         --use-donor-kernel)
             USE_DONOR_KERNEL=1
             shift
+            ;;
+        --adaptive-boot)
+            ADAPTIVE_BOOT=1
+            shift
+            ;;
+        --adaptive-boot-env)
+            [ "$#" -ge 2 ] || { echo "ERROR: --adaptive-boot-env requires a path" >&2; exit 2; }
+            ADAPTIVE_BOOT_ENV="$(realpath "$2")"
+            shift 2
             ;;
         --compact-userdata-mib)
             [ "$#" -ge 2 ] || { echo "ERROR: --compact-userdata-mib requires a size in MiB" >&2; exit 2; }
@@ -88,6 +109,7 @@ BOOT_CHECKSUM_OUTPUT="${BOOT_OUTPUT}.sha256"
 VERIFICATION_OUTPUT="${OUTPUT%.img.gz}.verification.json"
 VERIFICATION_PARTIAL="${VERIFICATION_OUTPUT}.partial.$$"
 BOOTLOGO="$REPO_ROOT/assets/boot/rg28xx-anberdroid-bootlogo.bmp"
+ADAPTIVE_PROFILE="$REPO_ROOT/adaptive-boot/profiles/rg28xx.json"
 
 if [ "$(id -u)" -ne 0 ]; then
     echo "ERROR: loop mounting ext4 partitions requires root; rerun with sudo." >&2
@@ -116,6 +138,20 @@ fi
 if [ -z "$MALI_MODULE" ] || [ ! -f "$MALI_MODULE" ]; then
     echo "ERROR: the matching source-built Mali module is required via --mali-module" >&2
     exit 2
+fi
+if [ "$ADAPTIVE_BOOT" = 1 ]; then
+    if [ -z "$ADAPTIVE_BOOT_ENV" ] || [ ! -f "$ADAPTIVE_BOOT_ENV" ]; then
+        echo "ERROR: --adaptive-boot requires a compiled Mini-OS/helper binary via --adaptive-boot-env (see adaptive-boot/src/build.sh)" >&2
+        exit 2
+    fi
+    if [ ! -f "$ADAPTIVE_PROFILE" ]; then
+        echo "ERROR: adaptive-boot profile is missing: $ADAPTIVE_PROFILE" >&2
+        exit 2
+    fi
+    if ! python3 -c 'import sys; sys.exit(0 if open(sys.argv[1], "rb").read(4) == b"\x7fELF" else 1)' "$ADAPTIVE_BOOT_ENV"; then
+        echo "ERROR: --adaptive-boot-env is not an ELF binary: $ADAPTIVE_BOOT_ENV" >&2
+        exit 2
+    fi
 fi
 if [ -n "$COMPACT_USERDATA_MIB" ]; then
     case "$COMPACT_USERDATA_MIB" in
@@ -232,6 +268,14 @@ python3 "$SCRIPT_DIR/rg28xx_image.py" validate-tree --repo-root "$REPO_ROOT" >/d
 echo "[2/9] Inflating the base image as a sparse raw file"
 python3 "$SCRIPT_DIR/rg28xx_image.py" inflate-sparse "$BASE_IMAGE" "$RAW" >/dev/null
 
+if [ "$ADAPTIVE_BOOT" = 1 ]; then
+    echo "[2b/9] Adaptive Boot: normalising the DTB to the safe variant"
+    python3 "$SCRIPT_DIR/adaptive_boot.py" safe-dtb "$KERNEL_DTB" \
+        --profile "$ADAPTIVE_PROFILE" \
+        --output "$WORK/rg28xx-adaptive-safe.dtb" >/dev/null
+    KERNEL_DTB="$WORK/rg28xx-adaptive-safe.dtb"
+fi
+
 echo "[3/9] Installing RG28XX firmware plus source-built kernel and DTB"
 PREPARE_ARGS=(prepare-board --image "$RAW" --manifest "$BOARD_MANIFEST" --bootlogo "$BOOTLOGO" \
     --kernel-image "$KERNEL_IMAGE" --kernel-dtb "$KERNEL_DTB")
@@ -255,6 +299,26 @@ if [ -n "$COMPACT_USERDATA_MIB" ]; then
         --min-userdata-mib "$COMPACT_USERDATA_MIB" \
         --manifest "$BOARD_MANIFEST" >/dev/null
     python3 "$SCRIPT_DIR/rg28xx_image.py" replace-boot "$RAW" "$WORK/boot-compact.img" >/dev/null
+fi
+
+if [ "$ADAPTIVE_BOOT" = 1 ]; then
+    echo "[3c/9] Adaptive Boot: Mini-OS ramdisk, profile bundle, env seed"
+    # Mini-OS first stage (after any compact patch, which edits the
+    # native /init this step renames to /init.android).
+    python3 "$SCRIPT_DIR/rg28xx_image.py" extract-boot "$RAW" "$WORK/boot-before-adaptive.img" >/dev/null
+    python3 "$SCRIPT_DIR/adaptive_boot.py" patch-minios "$WORK/boot-before-adaptive.img" \
+        --minios "$ADAPTIVE_BOOT_ENV" --output "$WORK/boot-adaptive.img" >/dev/null
+    python3 "$SCRIPT_DIR/rg28xx_image.py" replace-boot "$RAW" "$WORK/boot-adaptive.img" >/dev/null
+    # Profile bundle (derived from the image's own package + DTB).
+    python3 "$SCRIPT_DIR/adaptive_boot.py" build-bundle "$RAW" \
+        --profile "$ADAPTIVE_PROFILE" --out-dir "$WORK/adaptive-bundle" >/dev/null
+    python3 "$SCRIPT_DIR/adaptive_boot.py" verify-bundle "$WORK/adaptive-bundle" \
+        --profile "$ADAPTIVE_PROFILE" >/dev/null
+    cp "$WORK/adaptive-bundle/bundle-manifest.json" "$WORK/adaptive-boot-manifest.json"
+    # Env seed: disarmed, safe variant locked (arming is a separate,
+    # deliberate host step on a finished image -- see ADAPTIVE_BOOT.md).
+    python3 "$SCRIPT_DIR/adaptive_boot.py" seed-env "$RAW" \
+        --profile "$ADAPTIVE_PROFILE" >/dev/null
 fi
 
 echo "[4/9] Mounting Android system, vendor, and product"
@@ -333,6 +397,34 @@ mkdir -p "$VENDOR_ROOT/etc/rg28xx/retroarch"
 cp "$REPO_ROOT/configs/retroarch/retroarch.cfg" \
     "$REPO_ROOT/configs/retroarch/Anbernic_RG28XX_Controller.cfg" \
     "$VENDOR_ROOT/etc/rg28xx/retroarch/"
+
+if [ "$ADAPTIVE_BOOT" = 1 ]; then
+    echo "[5b/9] Adaptive Boot: installing bundle, helper and Android-side pieces"
+    mkdir -p "$VENDOR_ROOT/etc/adaptive-boot"
+    cp -a "$WORK/adaptive-bundle/." "$VENDOR_ROOT/etc/adaptive-boot/"
+    cp "$ADAPTIVE_BOOT_ENV" "$VENDOR_ROOT/bin/adaptive-boot-env"
+    cp "$REPO_ROOT/adaptive-boot/android/adaptive-boot-probe.sh" \
+       "$REPO_ROOT/adaptive-boot/android/adaptive-boot-lockin.sh" \
+       "$VENDOR_ROOT/bin/"
+    cp "$REPO_ROOT/adaptive-boot/android/adaptive-boot.rc" "$VENDOR_ROOT/etc/init/"
+    chown 0:0 "$VENDOR_ROOT/bin/adaptive-boot-env" \
+        "$VENDOR_ROOT/bin/adaptive-boot-probe.sh" \
+        "$VENDOR_ROOT/bin/adaptive-boot-lockin.sh" \
+        "$VENDOR_ROOT/etc/init/adaptive-boot.rc"
+    chmod 0755 "$VENDOR_ROOT/bin/adaptive-boot-env" \
+        "$VENDOR_ROOT/bin/adaptive-boot-probe.sh" \
+        "$VENDOR_ROOT/bin/adaptive-boot-lockin.sh"
+    chmod 0644 "$VENDOR_ROOT/etc/init/adaptive-boot.rc"
+    find "$VENDOR_ROOT/etc/adaptive-boot" -type f -exec chown 0:0 {} + -exec chmod 0644 {} +
+    set_selinux u:object_r:vendor_file:s0 \
+        "$VENDOR_ROOT/bin/adaptive-boot-env" \
+        "$VENDOR_ROOT/bin/adaptive-boot-probe.sh" \
+        "$VENDOR_ROOT/bin/adaptive-boot-lockin.sh"
+    while IFS= read -r -d '' file; do
+        set_selinux u:object_r:vendor_configs_file:s0 "$file"
+    done < <(find "$VENDOR_ROOT/etc/adaptive-boot" -type f -print0)
+    set_selinux u:object_r:vendor_configs_file:s0 "$VENDOR_ROOT/etc/init/adaptive-boot.rc"
+fi
 
 mkdir -p "$PRODUCT_ROOT/app/RG28XXHome"
 cp "$LAUNCHER_APK" "$PRODUCT_ROOT/app/RG28XXHome/RG28XXHome.apk"
@@ -429,6 +521,25 @@ if [ -n "$COMPACT_USERDATA_MIB" ]; then
 fi
 losetup -d "$LOOP_USERDATA"; LOOP_USERDATA=
 VERIFY_COMPACT_ARGS=()
+if [ "$ADAPTIVE_BOOT" = 1 ]; then
+    VERIFY_COMPACT_ARGS+=(--adaptive-boot)
+    # Record the bundle manifest in the board manifest (finalised at
+    # step 9) so a flagged build is identifiable from its manifest.
+    python3 - "$BOARD_MANIFEST" "$WORK/adaptive-boot-manifest.json" <<'PY'
+import json
+import sys
+
+board_path, bundle_path = sys.argv[1], sys.argv[2]
+with open(board_path, encoding="utf-8") as fh:
+    board = json.load(fh)
+with open(bundle_path, encoding="utf-8") as fh:
+    bundle = json.load(fh)
+board["adaptive_boot"] = bundle
+with open(board_path, "w", encoding="utf-8") as fh:
+    json.dump(board, fh, indent=2)
+    fh.write("\n")
+PY
+fi
 if [ -n "$COMPACT_USERDATA_MIB" ]; then
     python3 "$SCRIPT_DIR/rg28xx_image.py" compact-userdata "$RAW" \
         --size-mib "$COMPACT_USERDATA_MIB" --manifest "$BOARD_MANIFEST" >/dev/null
