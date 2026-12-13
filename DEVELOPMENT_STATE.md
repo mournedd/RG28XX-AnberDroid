@@ -153,3 +153,31 @@ checklist are still required before any bootability claim.
   the Actions kernel job runs, and nothing is hardware tested. If the
   driver binds and regulates, this revives battery/charging reporting,
   unplugged operation, the regulator tree and codec avcc (audio).
+
+## Alpha.17 (2026-12-13, branch fix/alpha17-porch-revert)
+
+- Run #40 (alpha.16) verdict: canonical keylayout works
+  (controls live), boot completes, but the Android-stage
+  picture is still duplicated at half height with
+  `lcd_frm=0` — frm is exonerated.
+- With frm cleared, lcd_ht 606 / lcd_hbp 66 are the only
+  display-contract delta left between single-image run #36
+  (586/56/0) and duplicated runs #38/#39/#40. Alpha.14's
+  true-stock finding stands (both stock BaseOS DTBs carry
+  606/66), but those values are proven only in the stock
+  chain and the bootloader reserved-FB stage — never under
+  the donor Android DE/HWC commit path where the fault
+  appears.
+- Alpha.17 ships patch 0024 as a deliberate single-variable
+  deviation test: lcd_ht 606→586 and lcd_hbp 66→56 together
+  (one porch contract), lcd_frm stays 0, restoring the exact
+  run-#36 lcd contract (patched-DTS hash returns to
+  b8d6ebd8…, byte-identical to the alpha.12 chain). Patch
+  0022 vsync fix, patch 0023, the canonical keylayout and
+  all prior fixes are untouched. Full reasoning: ALPHA17.md.
+- Pass = single full-frame launcher/animation. Fail =
+  timings exonerated outright; the next round adds DE
+  layer/commit logging rather than another timing change.
+- Status: implemented on the branch, host-verified (full
+  unit suite + validate-tree), NOT built in Actions and NOT
+  hardware tested.
