@@ -16,7 +16,7 @@ DTS_SOURCE="$(realpath "$3")"
 OUTPUT_DIR="$(realpath -m "$4")"
 EXPECTED_COMMIT=0cd0547ea405b84b5b60fbc92978ac1bc2b68055
 EXPECTED_DTS_SOURCE_SHA256=0f40677ff8a4440af8e105b2be433b1aec0e04258cbc0c53c4f05f7c458698dd
-EXPECTED_DTS_SHA256=a860e9762b8b3cf7e357aacb66e3ff54b2ecce6f343c77373096e69a2b573d8b
+EXPECTED_DTS_SHA256=b8d6ebd8e769dcd549185ae1dd9df7f6b282f20443896cb2dc2177d151d0bd93
 
 [ -d "$KERNEL_SOURCE/.git" ] || { echo "ERROR: kernel source is not a Git checkout" >&2; exit 2; }
 [ -x "${TOOLCHAIN_PREFIX}gcc" ] || { echo "ERROR: cross compiler not found: ${TOOLCHAIN_PREFIX}gcc" >&2; exit 2; }
@@ -140,7 +140,7 @@ patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0004-rg28xx-legacy-au
 # two of the three clocks the pinned sun50iw9 codec driver requires
 # (pll_audio, pll_audiox4, codec_4x) and no vcc33_audio supply, so its
 # probe failed -ENOENT; and codec_plat had no reg resource for the
-# cpudai driver. The patched-DTS hash above covers 0004 + 0010 + 0011 + 0014 + 0015 + 0021 + 0023.
+# cpudai driver. The patched-DTS hash above covers 0004 + 0010 + 0011 + 0014 + 0015 + 0021 + 0023 + 0024.
 patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0010-rg28xx-alpha9-dts-fixes.patch"
 # Alpha.10: patch 0011 completes the acin fix alpha.9 started. Enabling
 # gpio_power_supply exposed that the three PMU detect-GPIO properties
@@ -165,7 +165,7 @@ patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0011-rg28xx-alpha10-a
 # (AXP2202_COMM_STAT0). Alpha.11 restores that configuration and
 # hardens the vendored axp2202_usb_power.c so a vbus-det GPIO
 # failure can never unregister the USB supply again. The patched-DTS
-# hash above covers 0004 + 0010 + 0011 + 0014 + 0015 + 0021 + 0023 (see ALPHA14.md).
+# hash above covers 0004 + 0010 + 0011 + 0014 + 0015 + 0021 + 0023 + 0024 (see ALPHA14.md).
 patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0014-rg28xx-alpha11-gpio-power-off.patch"
 # Alpha.11: patch 0015 fixes the same six-cell disease in the codec
 # node: gpio-spk (the speaker-amp enable) carried only three argument
@@ -174,7 +174,7 @@ patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0014-rg28xx-alpha11-g
 # fell back to gpio-spk:0 -- the speaker amp could never be enabled
 # even though the card registered. 0015 pads it to the full six-cell
 # form, the last short GPIO specifier in the tree. The patched-DTS
-# hash above covers 0004 + 0010 + 0011 + 0014 + 0015 + 0021 + 0023 (see ALPHA14.md).
+# hash above covers 0004 + 0010 + 0011 + 0014 + 0015 + 0021 + 0023 + 0024 (see ALPHA14.md).
 patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0015-rg28xx-alpha11-codec-gpio-spk-cells.patch"
 # Alpha.11: patch 0017 was the DTS half of the Option A display
 # fix (lcd_dclk_freq 24 -> 48 and lcd_ht 586 -> 1172). Alpha.12
@@ -192,7 +192,7 @@ patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0015-rg28xx-alpha11-c
 # fields to the true stock values, so the kernel timing contract
 # is now identical, field for field, to the one the stock product
 # uses in both of its stages. The patched-DTS hash above covers
-# 0004 + 0010 + 0011 + 0014 + 0015 + 0021 + 0023 (no 0017, no 0020).
+# 0004 + 0010 + 0011 + 0014 + 0015 + 0021 + 0023 + 0024 (no 0017, no 0020).
 patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0021-rg28xx-alpha14-stock-timings.patch"
 # Alpha.16: patch 0023 is a deliberate single-variable A/B against
 # run #39, NOT a correction of the stock contract: it returns
@@ -208,6 +208,28 @@ patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0021-rg28xx-alpha14-s
 # so there is no panel-side FRM data to fix, and the enable bit
 # itself is the only FRM variable left to isolate.
 patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0023-rg28xx-alpha16-frm-bypass.patch"
+# Alpha.17: patch 0024 reverts lcd_ht 606 -> 586 and lcd_hbp
+# 66 -> 56 as ONE porch contract, lcd_frm staying 0 (patch
+# 0023). This is a deliberate single-variable deviation test,
+# NOT a correction of alpha.14: alpha.14's finding stands --
+# both stock BaseOS DTBs carry ht 606 / hbp 66, so those values
+# are the true stock contract. But stock values are proven only
+# in the stock U-Boot + stock kernel chain and in our
+# bootloader reserved-FB stage; they have never been proven
+# under the donor Android DE/HWC commit path. The run record
+# separates cleanly on exactly these two fields: run #36
+# (ht 586 / hbp 56 / frm 0) is the only build ever observed
+# with a single Android-stage image, while runs #38/#39/#40
+# (ht 606 / hbp 66, frm 1 then 0) all duplicate the frame at
+# half height, along the panel's native horizontal axis --
+# the axis ht/hbp govern. Reverting both fields together
+# restores the exact run-#36 lcd contract (the patched DTS is
+# byte-identical to the alpha.12 chain, hash b8d6ebd8...);
+# splitting them would create a never-observed hybrid. Pass =
+# single full-frame launcher; fail = ht/hbp exonerated and the
+# next round adds DE layer/commit logging instead of another
+# timing change. See ALPHA17.md.
+patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0024-rg28xx-alpha17-porch-revert.patch"
 printf '%s  %s\n' "$EXPECTED_DTS_SHA256" "$DTS_SOURCE" | sha256sum --check --strict
 
 export ARCH=arm64
@@ -329,30 +351,33 @@ import sys
 
 text = Path(sys.argv[1]).read_text()
 expected = {
-    # Display contract: alpha.14 restores the TRUE stock timing
-    # set -- the one carried by both DTBs inside the stock BaseOS
-    # image (boot_package DTB and boot.img DTB, parsed directly
-    # from the image; see ALPHA14.md): dclk 24 MHz (real 24 MHz
-    # via patch 0018's tcon_div 12), ht 606, hbp 66 (= sync 6 +
-    # back porch 60), hspw 6, vt 686, vbp 26 (= sync 6 + back
-    # porch 20), vspw 6. Alpha.16 deliberately deviates on ONE
-    # field: lcd_frm is 0 (patch 0023), a single-variable A/B
-    # against run #39 -- runs #38/#39 with the stock frm=1
-    # duplicate the Android-stage frame at half height, run #36
-    # with frm=0 did not, and the FRM audit (ALPHA16.md) proves
-    # no panel-side FRM table exists to blame. Stock ships frm=1;
-    # if the A/B clears frm, it returns to 1 and the hunt moves.
-    # The pinned Knulli U-Boot DTS's ht 586 / hbp 56 (the
-    # alpha.12 contract) turned out never to have been Anbernic's
-    # kernel values at all.
+    # Display contract: alpha.14 established the TRUE stock
+    # timing set -- the one carried by both DTBs inside the stock
+    # BaseOS image (boot_package DTB and boot.img DTB, parsed
+    # directly from the image; see ALPHA14.md): dclk 24 MHz (real
+    # 24 MHz via patch 0018's tcon_div 12), ht 606, hbp 66
+    # (= sync 6 + back porch 60), hspw 6, vt 686, vbp 26
+    # (= sync 6 + back porch 20), vspw 6. That finding stands:
+    # 606/66 ARE Anbernic's stock kernel values. Two deliberate,
+    # documented deviations are layered on it as single-variable
+    # A/Bs against the duplicated Android-stage frame:
+    # alpha.16 set lcd_frm to 0 (patch 0023; run #40 cleared frm
+    # -- the duplication persisted with frm bypassed), and
+    # alpha.17 now reverts ht/hbp to 586/56 (patch 0024),
+    # restoring the exact run-#36 contract -- the only one ever
+    # observed single-image in Android. Stock values are proven
+    # in the bootloader reserved-FB stage, never under the donor
+    # HWC commit path; if this A/B fails, timings are exonerated
+    # outright and the hunt moves to DE layer/commit logging
+    # (see ALPHA17.md).
     # clk_phase/sync_polarity stay at the stock 0 -- every
     # known-good config for this panel uses 0; the clk_phase
     # flip remains the documented next single-variable test if
     # the picture is still soft on the stock set. Asserting
     # every field means a silent timing/polarity drift can no
     # longer pass the build.
-    "lcd_hbp": 0x42,
-    "lcd_ht": 0x25e,
+    "lcd_hbp": 0x38,
+    "lcd_ht": 0x24a,
     "lcd_frm": 0,
     "lcd_dclk_freq": 0x18,
     "lcd_x": 0x1e0,

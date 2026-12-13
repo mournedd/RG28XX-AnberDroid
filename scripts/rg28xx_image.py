@@ -1732,6 +1732,17 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
     if "0023-rg28xx-alpha16-frm-bypass.patch" not in kernel_build:
         raise PortError("kernel build does not apply the alpha.16 frm patch 0023")
 
+    # Alpha.17: the porch-revert patch must be in the tree and
+    # wired into the kernel build (see ALPHA17.md). It reverts
+    # lcd_ht/lcd_hbp to the run-#36 contract as one variable.
+    porch_patch = (
+        repo_root / "kernel/patches/0024-rg28xx-alpha17-porch-revert.patch"
+    )
+    if not porch_patch.is_file():
+        raise PortError("alpha.17 porch revert patch 0024 is missing")
+    if "0024-rg28xx-alpha17-porch-revert.patch" not in kernel_build:
+        raise PortError("kernel build does not apply the alpha.17 porch patch 0024")
+
     retroarch = required[2].read_text(encoding="utf-8")
     if 'input_device = "soc@03000000:gpio_keys"' not in retroarch:
         raise PortError("RetroArch autoconfig does not target the RG28XX input device")
@@ -1985,6 +1996,25 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
     if missing_alpha16:
         raise PortError(
             f"ALPHA16.md is missing required content: {', '.join(missing_alpha16)}"
+        )
+
+    # Alpha.17: the test-design document must stay with the
+    # change it justifies (the lcd_ht/lcd_hbp porch revert to
+    # the run-#36 contract via patch 0024, chain hash
+    # b8d6ebd8..., framed as a deliberate deviation test --
+    # alpha.14's true-stock finding stands).
+    alpha17_doc = (repo_root / "ALPHA17.md").read_text(encoding="utf-8")
+    alpha17_markers = (
+        "BOOT_COMPLETED",
+        "0024",
+        "b8d6ebd8",
+        "lcd_ht",
+        "lcd_hbp",
+    )
+    missing_alpha17 = [marker for marker in alpha17_markers if marker not in alpha17_doc]
+    if missing_alpha17:
+        raise PortError(
+            f"ALPHA17.md is missing required content: {', '.join(missing_alpha17)}"
         )
     return {"status": "PASS", "target": "Anbernic RG28XX", "files_checked": len(required)}
 

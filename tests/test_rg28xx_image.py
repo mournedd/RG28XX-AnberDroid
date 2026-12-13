@@ -601,17 +601,23 @@ class HardwareFixTests(unittest.TestCase):
         # Patch 0002 itself stays gone, but alpha.14 (see
         # ALPHA14.md) proved its values were the genuine stock
         # ones all along: both DTBs inside the stock BaseOS image
-        # carry hbp 66 / ht 606 / frm 1, and patch 0021 now sets
+        # carry hbp 66 / ht 606 / frm 1, and patch 0021 sets
         # exactly those fields over the Knulli U-Boot DTS values
-        # (56 / 586 / 0) the alpha.12 contract used.
+        # (56 / 586 / 0) the alpha.12 contract used. Alpha.17
+        # (patch 0024) then deliberately reverts ht/hbp to
+        # 586/56 as a single-variable test -- see the alpha.17
+        # test; the compiled-DTB contract asserted here is the
+        # current one.
         self.assertFalse((REPO_ROOT / "kernel/patches/0002-rg28xx-stock-panel-timing.patch").exists())
-        self.assertIn('"lcd_hbp": 0x42', builder)
-        self.assertIn('"lcd_ht": 0x25e', builder)
+        self.assertIn('"lcd_hbp": 0x38', builder)
+        self.assertIn('"lcd_ht": 0x24a', builder)
         self.assertIn('"lcd_frm": 0', builder)
         # Patched-DTS hash: stock + 0004 (alpha.7) + 0010 (alpha.9)
         # + 0011 (alpha.10) + 0014/0015 (alpha.11) + 0021
-        # (alpha.14 true-stock timings).
-        self.assertIn("a860e9762b8b3cf7e357aacb66e3ff54b2ecce6f343c77373096e69a2b573d8b", builder)
+        # (alpha.14 true-stock timings) + 0023 (alpha.16 frm)
+        # + 0024 (alpha.17 porch revert -- the chain lands back
+        # on the alpha.12 file byte-for-byte).
+        self.assertIn("b8d6ebd8e769dcd549185ae1dd9df7f6b282f20443896cb2dc2177d151d0bd93", builder)
         self.assertIn("x-powers,axp2202", builder)
         # Magisk is fully removed from the build path.
         self.assertFalse((REPO_ROOT / "scripts/patch_magisk_boot.sh").exists())
@@ -786,7 +792,7 @@ class HardwareFixTests(unittest.TestCase):
         self.assertIn("0013-rg28xx-alpha11-dclk-self-report.patch", builder)
         self.assertIn("0016-rg28xx-alpha11-revert-lcd-div.patch", builder)
         self.assertIn(
-            "EXPECTED_DTS_SHA256=a860e9762b8b3cf7e357aacb66e3ff54b2ecce6f343c77373096e69a2b573d8b",
+            "EXPECTED_DTS_SHA256=b8d6ebd8e769dcd549185ae1dd9df7f6b282f20443896cb2dc2177d151d0bd93",
             builder,
         )
         self_report = (REPO_ROOT / "kernel/patches/0013-rg28xx-alpha11-dclk-self-report.patch").read_text()
@@ -803,7 +809,7 @@ class HardwareFixTests(unittest.TestCase):
         # The compiled-DTB assertions pin every display field
         # (alpha.14: the true stock timing set, see the alpha.14
         # test; polarity/clk_phase fields unchanged from stock).
-        for marker in ('"lcd_ht": 0x25e', '"lcd_dclk_freq": 0x18',
+        for marker in ('"lcd_ht": 0x24a', '"lcd_dclk_freq": 0x18',
                        '"lcd_hv_if": 0', '"lcd_vt": 0x2ae',
                        '"lcd_hv_sync_polarity": 0', "lcd_hv_smode"):
             self.assertIn(marker, builder)
@@ -898,7 +904,7 @@ class HardwareFixTests(unittest.TestCase):
         self.assertIn("0018-rg28xx-alpha11-option-c-fallback-tcon-div.patch", builder)
         self.assertNotIn("0017-rg28xx-alpha11-dclk48-timings.patch", builder)
         self.assertIn(
-            "EXPECTED_DTS_SHA256=a860e9762b8b3cf7e357aacb66e3ff54b2ecce6f343c77373096e69a2b573d8b",
+            "EXPECTED_DTS_SHA256=b8d6ebd8e769dcd549185ae1dd9df7f6b282f20443896cb2dc2177d151d0bd93",
             builder,
         )
         # The boot animation is re-authored at the panel's real
@@ -1002,7 +1008,7 @@ class HardwareFixTests(unittest.TestCase):
         self.assertIn("0018-rg28xx-alpha11-option-c-fallback-tcon-div.patch", builder)
         self.assertIn("0021-rg28xx-alpha14-stock-timings.patch", builder)
         self.assertIn(
-            "EXPECTED_DTS_SHA256=a860e9762b8b3cf7e357aacb66e3ff54b2ecce6f343c77373096e69a2b573d8b",
+            "EXPECTED_DTS_SHA256=b8d6ebd8e769dcd549185ae1dd9df7f6b282f20443896cb2dc2177d151d0bd93",
             builder,
         )
         timings = (REPO_ROOT / "kernel/patches/0021-rg28xx-alpha14-stock-timings.patch").read_text()
@@ -1013,7 +1019,12 @@ class HardwareFixTests(unittest.TestCase):
             self.assertIn(marker, flat)
         # Nothing else in the timing contract moves: dclk stays
         # 24, the vertical set stays stock, clk_phase stays 0.
-        for marker in ('"lcd_hbp": 0x42', '"lcd_ht": 0x25e',
+        # (ht/hbp themselves are asserted at the CURRENT contract
+        # below: alpha.17's patch 0024 reverted them to 586/56 as
+        # a deliberate test -- see the alpha.17 test. Patch 0021
+        # above still carries the true-stock values alpha.14
+        # established.)
+        for marker in ('"lcd_hbp": 0x38', '"lcd_ht": 0x24a',
                        '"lcd_frm": 0', '"lcd_dclk_freq": 0x18',
                        '"lcd_hspw": 0x06', '"lcd_vbp": 0x1a',
                        '"lcd_vt": 0x2ae', '"lcd_vspw": 0x06',
@@ -1067,16 +1078,19 @@ class HardwareFixTests(unittest.TestCase):
         # the DTS enable, shipped as patch 0023 -- a
         # single-variable A/B against run #39 (frm=1 duplicated
         # the Android frame at half height; run #36's frm=0 did
-        # not). ht/hbp stay at the alpha.14 true-stock values.
+        # not). ht/hbp were at the alpha.14 true-stock values in
+        # this round; alpha.17 (patch 0024) has since reverted
+        # them as its own single variable, so the builder values
+        # asserted here are the current contract.
         builder = (REPO_ROOT / "scripts/build_rg28xx_kernel.sh").read_text()
         self.assertIn("0023-rg28xx-alpha16-frm-bypass.patch", builder)
         self.assertIn(
-            "EXPECTED_DTS_SHA256=a860e9762b8b3cf7e357aacb66e3ff54b2ecce6f343c77373096e69a2b573d8b",
+            "EXPECTED_DTS_SHA256=b8d6ebd8e769dcd549185ae1dd9df7f6b282f20443896cb2dc2177d151d0bd93",
             builder,
         )
         self.assertIn('"lcd_frm": 0', builder)
-        self.assertIn('"lcd_ht": 0x25e', builder)
-        self.assertIn('"lcd_hbp": 0x42', builder)
+        self.assertIn('"lcd_ht": 0x24a', builder)
+        self.assertIn('"lcd_hbp": 0x38', builder)
         frm_patch = (REPO_ROOT / "kernel/patches/0023-rg28xx-alpha16-frm-bypass.patch").read_text()
         flat = frm_patch.replace("\t", "")
         self.assertIn("-lcd_frm = <0x01>;", flat)
@@ -1085,6 +1099,63 @@ class HardwareFixTests(unittest.TestCase):
         self.assertIn("BOOT_COMPLETED", doc)
         self.assertIn("getCanonicalName", doc)
         self.assertIn("a860e976", doc)
+
+    def test_alpha17_porch_revert_single_variable(self) -> None:
+        # Alpha.17 (see ALPHA17.md). The completed run table
+        # separates cleanly on exactly two fields: run #36
+        # (ht 586 / hbp 56 / frm 0) is the only build ever
+        # observed with a single Android-stage image; runs
+        # #38/#39 (606/66/frm 1) and #40 (606/66/frm 0, patch
+        # 0023 -- frm exonerated) all duplicate the frame at
+        # half height along the panel's native horizontal axis,
+        # the axis ht/hbp govern. Alpha.14's finding STANDS:
+        # 606/66 are the true stock values in both stock BaseOS
+        # DTBs. But they are proven only in the stock chain and
+        # in our bootloader reserved-FB stage, never under the
+        # donor Android DE/HWC commit path. Patch 0024 therefore
+        # reverts ht+hbp TOGETHER (one porch contract; splitting
+        # them would create a never-observed hybrid) to the
+        # exact run-#36 contract, frm staying 0 -- a deliberate
+        # deviation test, not a claim that stock is wrong.
+        builder = (REPO_ROOT / "scripts/build_rg28xx_kernel.sh").read_text()
+        self.assertIn("0024-rg28xx-alpha17-porch-revert.patch", builder)
+        # The chain lands byte-identical on the alpha.12 file:
+        # 0024 exactly undoes 0021's ht/hbp, and frm was already
+        # back at 0 via 0023.
+        self.assertIn(
+            "EXPECTED_DTS_SHA256=b8d6ebd8e769dcd549185ae1dd9df7f6b282f20443896cb2dc2177d151d0bd93",
+            builder,
+        )
+        self.assertIn('"lcd_ht": 0x24a', builder)
+        self.assertIn('"lcd_hbp": 0x38', builder)
+        self.assertIn('"lcd_frm": 0', builder)
+        # dclk/div untouched: a true 24 MHz via tcon_div 12.
+        self.assertIn('"lcd_dclk_freq": 0x18', builder)
+        self.assertIn("0018-rg28xx-alpha11-option-c-fallback-tcon-div.patch", builder)
+        porch_patch = (REPO_ROOT / "kernel/patches/0024-rg28xx-alpha17-porch-revert.patch").read_text()
+        flat = porch_patch.replace("\t", "")
+        for marker in ("-lcd_hbp = <0x42>;", "+lcd_hbp = <0x38>;",
+                       "-lcd_ht = <0x25e>;", "+lcd_ht = <0x24a>;"):
+            self.assertIn(marker, flat)
+        # Single variable: the patch CHANGES nothing else -- the
+        # only +/- lines are the two porch fields (vertical
+        # fields appear as context only; frm/dclk are absent).
+        changed = [line[1:] for line in porch_patch.splitlines()
+                   if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))]
+        self.assertEqual(len(changed), 4)
+        for line in changed:
+            self.assertTrue("lcd_hbp" in line or "lcd_ht" in line, line)
+        self.assertNotIn("lcd_frm", porch_patch)
+        self.assertNotIn("lcd_dclk_freq", porch_patch)
+        # Proven fixes stay wired: 0022 vsync arm, 0023 frm.
+        self.assertIn("0022-rg28xx-alpha15-vsync-timestamp-arm.patch", builder)
+        self.assertIn("0023-rg28xx-alpha16-frm-bypass.patch", builder)
+        doc = (REPO_ROOT / "ALPHA17.md").read_text()
+        self.assertIn("BOOT_COMPLETED", doc)
+        self.assertIn("0024", doc)
+        self.assertIn("b8d6ebd8", doc)
+        self.assertIn("lcd_ht", doc)
+        self.assertIn("lcd_hbp", doc)
 
     def test_keymint_fix_script_disables_donor_service(self) -> None:
         script = (REPO_ROOT / "scripts/apply_keymint_fix.py").read_text()
