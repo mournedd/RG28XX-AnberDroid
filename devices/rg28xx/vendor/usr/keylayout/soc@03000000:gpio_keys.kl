@@ -1,0 +1,32 @@
+# Anbernic RG28XX GPIO controller -- device-name keylayout.
+#
+# Android's EventHub looks up a keylayout by the input device's
+# evdev name (spaces become underscores; every other character is
+# used verbatim). The gpio-keys-polled platform device is named
+# "soc@03000000:gpio_keys" (see the run #38 logcat: "New device:
+# ... name='soc@03000000:gpio_keys'"), so this exact filename is
+# the one that is ever loaded for the built-in gamepad. The older
+# Anbernic_RG28XX_Controller.kl / ANBERNIC-keys.kl files are kept
+# for RetroArch and compatibility naming, but Android itself fell
+# back to the legacy-layout Generic.kl until this file existed
+# (alpha.15; see ALPHA15.md workstream B).
+#
+# Linux codes come from the gpio_keys node in the RG28XX DTS:
+# face/shoulder buttons are EV_KEY BTN_* codes, the D-pad is
+# EV_ABS ABS_HAT0X (0x10) / ABS_HAT0Y (0x11).
+key 304 BUTTON_A
+key 305 BUTTON_B
+key 306 BUTTON_X
+key 307 BUTTON_Y
+key 308 BUTTON_L1
+key 309 BUTTON_R1
+key 314 BUTTON_L2
+key 315 BUTTON_R2
+key 311 BUTTON_START
+key 310 BUTTON_SELECT
+axis 0x10 HAT_X
+axis 0x11 HAT_Y
+
+key 312 HOME
+key 114 VOLUME_DOWN
+key 115 VOLUME_UP

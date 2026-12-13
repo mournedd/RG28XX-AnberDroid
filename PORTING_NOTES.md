@@ -178,8 +178,9 @@ Use a spare card and record cold-boot and warm-reboot results.
 2. Android UI is landscape, fills 640×480, and touch overlays remain absent.
 3. A/B/X/Y, D-pad, all four shoulders, Start, Select, Menu, volume, and power
    each emit the intended Android code with no duplicates.
-4. RetroArch detects `Anbernic RG28XX Controller` or `ANBERNIC-keys`, has no
-   analog axes, and R2 fast-forward works.
+4. RetroArch detects `soc@03000000:gpio_keys` (the real evdev name;
+   alpha.15) or `ANBERNIC-keys`, has no analog axes, and R2
+   fast-forward works.
 5. Speaker and headphone output work across cold boot and resume.
 6. TF1 boots reliably; TF2 mounts and survives repeated read/write cycles.
 7. If `/data` expands beyond its original 8 GiB, it finishes once and later

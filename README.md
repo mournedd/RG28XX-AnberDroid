@@ -166,9 +166,10 @@ recoverable by swapping cards.
   R1/L1 to save/load state, Up/Down to change slot, and R2 for fast-forward.
 - The controller profile intentionally has no L3/R3 or analog axes.
 
-The two RetroArch profiles cover both observed input names:
-`Anbernic RG28XX Controller` and the older Andr36oid compatibility name
-`ANBERNIC-keys`. The builder also stores clean copies in
+The two RetroArch profiles cover the input name our kernel actually
+reports, `soc@03000000:gpio_keys` (alpha.15; the DT label
+`Anbernic RG28XX Controller` is not the evdev name), and the older
+Andr36oid compatibility name `ANBERNIC-keys`. The builder also stores clean copies in
 `/vendor/etc/rg28xx/retroarch/` inside the generated image.
 
 ## Repository layout
