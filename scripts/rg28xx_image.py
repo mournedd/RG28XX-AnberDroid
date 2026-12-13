@@ -1732,6 +1732,16 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
     if "0023-rg28xx-alpha16-frm-bypass.patch" not in kernel_build:
         raise PortError("kernel build does not apply the alpha.16 frm patch 0023")
 
+    # Alpha.18: the RTMX 3D-split diagnostic/sanitiser patch must be
+    # in the tree and wired into the kernel build (see ALPHA18.md).
+    rtmx_patch = (
+        repo_root / "kernel/patches/0025-rg28xx-alpha18-rtmx-3d-sanitise.patch"
+    )
+    if not rtmx_patch.is_file():
+        raise PortError("alpha.18 rtmx 3d-sanitise patch 0025 is missing")
+    if "0025-rg28xx-alpha18-rtmx-3d-sanitise.patch" not in kernel_build:
+        raise PortError("kernel build does not apply the alpha.18 rtmx patch 0025")
+
     retroarch = required[2].read_text(encoding="utf-8")
     if 'input_device = "soc@03000000:gpio_keys"' not in retroarch:
         raise PortError("RetroArch autoconfig does not target the RG28XX input device")

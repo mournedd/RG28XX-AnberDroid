@@ -1,0 +1,175 @@
+--- a/drivers/video/fbdev/sunxi/disp2/disp/dev_disp.c
++++ b/drivers/video/fbdev/sunxi/disp2/disp/dev_disp.c
+@@ -55,6 +55,12 @@
+ struct disp_layer_config lyr_cfg[16];
+ struct disp_layer_config2 lyr_cfg2[16];
+ struct disp_layer_config2 lyr_cfg2_1[16];
++/* Alpha.18: bounded diagnostic windows for the DISP_LAYER_SET_CONFIG2
++ * layer dump and the LCD layer sanitiser (see ALPHA18.md). Decremented
++ * as lines are emitted; logging stops when they reach zero, so the
++ * HWC's per-frame commit rate cannot spam the boot report. */
++static unsigned int rg28xx_setcfg2_dump_left = 30;
++static unsigned int rg28xx_sanitise_log_left = 30;
+ static spinlock_t sync_finish_lock;
+ unsigned int bright_csc = 50, contrast_csc = 50, satuation_csc = 50;
+ 
+@@ -3628,6 +3634,76 @@
+ 			}
+ 		}
+ 
++		/* Alpha.18: dump the parsed layer configs of the first
++		 * 30 SET_CONFIG2 commits, then sanitise the stereo/3D
++		 * trigger fields on layers bound for the LCD output.
++		 *
++		 * The DE's RTMX apply treats any layer with
++		 * info.fb.flags != 0 as a stereo source: it halves the
++		 * layer's crop in place, and when info.b_trd_out is set
++		 * it synthesises a second layer whose window is offset
++		 * by half the screen height (de_rtmx_chn_layer_apply).
++		 * On this 2D-only panel that is exactly the
++		 * Android-stage half-height frame duplication seen on
++		 * hardware in runs #36-#40, and the trigger fields can
++		 * only be nonzero through the disp_layer_config2 ABI
++		 * drift between the donor HWC and this kernel (the
++		 * per-boot DISP_LAYER_GET_CONFIG2 copy_from_user
++		 * failure measured below) or a device-level 3D mode
++		 * left on in the donor stack. The dump records the
++		 * values exactly as parsed from userspace, before
++		 * sanitising, so one boot report proves or refutes
++		 * the mechanism; the sanitiser then forces the fields
++		 * to the only values a 2D LCD can legitimately use,
++		 * and logs whenever it had to change one (first 30
++		 * changes). See ALPHA18.md.
++		 */
++		if (dispdev && dispdev->type == DISP_OUTPUT_TYPE_LCD) {
++			bool dump = false;
++
++			if (rg28xx_setcfg2_dump_left > 0) {
++				rg28xx_setcfg2_dump_left--;
++				dump = true;
++				pr_warn("rg28xx disp2: set_config2 commit %u disp %lu count %lu elem %zu\n",
++					30 - rg28xx_setcfg2_dump_left,
++					ubuffer[0], ubuffer[2],
++					sizeof(struct disp_layer_config2));
++			}
++			for (i = 0; (i < lyr_cfg_size) && (i < ubuffer[2]);
++			     ++i) {
++				struct disp_layer_config2 *cfg = &pLyr_cfg2[i];
++
++				if (dump && cfg->enable)
++					pr_warn("rg28xx disp2:  lyr ch %u id %u crop[%lld,%lld,%lld,%lld] frame[%d,%d,%u,%u] flags[0x%x] trd[%d,%d]\n",
++						cfg->channel, cfg->layer_id,
++						cfg->info.fb.crop.x >> 32,
++						cfg->info.fb.crop.y >> 32,
++						cfg->info.fb.crop.width >> 32,
++						cfg->info.fb.crop.height >> 32,
++						cfg->info.screen_win.x,
++						cfg->info.screen_win.y,
++						cfg->info.screen_win.width,
++						cfg->info.screen_win.height,
++						(unsigned int)cfg->info.fb.flags,
++						cfg->info.b_trd_out,
++						cfg->info.out_trd_mode);
++				if (cfg->info.fb.flags != DISP_BF_NORMAL ||
++				    cfg->info.b_trd_out) {
++					if (rg28xx_sanitise_log_left > 0) {
++						rg28xx_sanitise_log_left--;
++						pr_warn("rg28xx disp2: sanitised lyr ch %u id %u flags 0x%x->0x0 trd %d->0 mode %d\n",
++							cfg->channel,
++							cfg->layer_id,
++							(unsigned int)cfg->info.fb.flags,
++							cfg->info.b_trd_out,
++							cfg->info.out_trd_mode);
++					}
++					cfg->info.fb.flags = DISP_BF_NORMAL;
++					cfg->info.b_trd_out = false;
++				}
++			}
++		}
++
+ #if !defined(CONFIG_EINK_PANEL_USED)
+ 		if (mgr && mgr->set_layer_config2)
+ 			ret = mgr->set_layer_config2(mgr, pLyr_cfg2, ubuffer[2]);
+@@ -3682,11 +3758,31 @@
+ 
+ 	case DISP_LAYER_GET_CONFIG2:
+ 	{
+-		if (copy_from_user(lyr_cfg2,
++		unsigned long uncopied = 0;
++
++		uncopied = copy_from_user(lyr_cfg2,
+ 		    (void __user *)ubuffer[1],
+-		    sizeof(struct disp_layer_config2) * ubuffer[2])) {
++		    sizeof(struct disp_layer_config2) * ubuffer[2]);
++		if (uncopied) {
+ 			__wrn("copy_from_user fail\n");
+ 
++			/* Alpha.18: measure the disp_layer_config2 ABI
++			 * drift instead of only failing on it. The donor
++			 * HWC was built against a different vintage of
++			 * this header, so the buffer it allocates is
++			 * smaller than this kernel's elem * count; the
++			 * copy then faults at the end of the user
++			 * allocation, and the number of bytes that WERE
++			 * accessible (want - uncopied) bounds the
++			 * donor's element size. Exactly one such
++			 * failure appears in every boot report so far
++			 * (HWC start-up, ~19 s). See ALPHA18.md. */
++			pr_warn("rg28xx disp2: get_config2 size drift: kernel elem %zu count %lu want %zu user accessible %zu\n",
++				sizeof(struct disp_layer_config2), ubuffer[2],
++				sizeof(struct disp_layer_config2) * ubuffer[2],
++				sizeof(struct disp_layer_config2) * ubuffer[2] -
++					uncopied);
++
+ 			return  -EFAULT;
+ 		}
+ 		if (mgr && mgr->get_layer_config2)
+--- a/drivers/video/fbdev/sunxi/disp2/disp/de/lowlevel_v33x/de330/de_rtmx.c
++++ b/drivers/video/fbdev/sunxi/disp2/disp/de/lowlevel_v33x/de330/de_rtmx.c
+@@ -30,6 +30,13 @@
+ 	return &rtmx_ctx[disp];
+ }
+ 
++/* Alpha.18: bounded window for the 3d-split warning in
++ * de_rtmx_chn_layer_apply (see ALPHA18.md). Decremented as warnings
++ * are emitted; the warning stops when it reaches zero so a layer
++ * that re-enters the branch every frame cannot spam the boot
++ * report. */
++static unsigned int rg28xx_3d_branch_log_left = 30;
++
+ static s32 de_rtmx_init_rcq(u32 disp)
+ {
+ 	struct de_rtmx_context *ctx = de_rtmx_get_context(disp);
+@@ -1262,6 +1269,32 @@
+ 				snr_en++;
+ 			/* 3d mode*/
+ 			if (data->config.info.fb.flags) {
++				/* Alpha.18: the stereo/3D split below is
++				 * never legitimate on the LCD output
++				 * (tcon0; disp_al_device_set_output_type
++				 * selects tcon 1 only for HDMI/TV): this
++				 * panel is 2D-only, and a nonzero fb.flags
++				 * here halves the layer's crop in place
++				 * (and synthesises a second layer offset
++				 * by half the screen height when
++				 * b_trd_out is set) -- the Android-stage
++				 * half-height frame duplication chased
++				 * in ALPHA18.md. The LCD layer sanitiser
++				 * in dev_disp.c forces these fields to
++				 * zero at the manager boundary, so
++				 * reaching this branch on tcon0 means a
++				 * config path bypassed it; name the
++				 * trigger while the bounded window lasts
++				 * (first 30 entries per boot). */
++				if (ctx->output.tcon_id == 0 &&
++				    rg28xx_3d_branch_log_left > 0) {
++					rg28xx_3d_branch_log_left--;
++					DE_WRN("rg28xx: 3d-split branch on lcd output: disp%u chn%u flags[0x%x] trd[%d,%d]\n",
++					       disp, chn,
++					       (unsigned int)data->config.info.fb.flags,
++					       data->config.info.b_trd_out,
++					       data->config.info.out_trd_mode);
++				}
+ 				memcpy(&(data + 1)->config.info.fb.crop,
+ 						&data->config.info.fb.crop,
+ 						sizeof(struct disp_rect64));
