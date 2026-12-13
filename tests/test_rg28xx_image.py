@@ -607,11 +607,11 @@ class HardwareFixTests(unittest.TestCase):
         self.assertFalse((REPO_ROOT / "kernel/patches/0002-rg28xx-stock-panel-timing.patch").exists())
         self.assertIn('"lcd_hbp": 0x42', builder)
         self.assertIn('"lcd_ht": 0x25e', builder)
-        self.assertIn('"lcd_frm": 1', builder)
+        self.assertIn('"lcd_frm": 0', builder)
         # Patched-DTS hash: stock + 0004 (alpha.7) + 0010 (alpha.9)
         # + 0011 (alpha.10) + 0014/0015 (alpha.11) + 0021
         # (alpha.14 true-stock timings).
-        self.assertIn("6edbbd20735cf651b86d9a6dbe4263701e5c8b5eed406dc566cb591bd3bf994f", builder)
+        self.assertIn("a860e9762b8b3cf7e357aacb66e3ff54b2ecce6f343c77373096e69a2b573d8b", builder)
         self.assertIn("x-powers,axp2202", builder)
         # Magisk is fully removed from the build path.
         self.assertFalse((REPO_ROOT / "scripts/patch_magisk_boot.sh").exists())
@@ -786,7 +786,7 @@ class HardwareFixTests(unittest.TestCase):
         self.assertIn("0013-rg28xx-alpha11-dclk-self-report.patch", builder)
         self.assertIn("0016-rg28xx-alpha11-revert-lcd-div.patch", builder)
         self.assertIn(
-            "EXPECTED_DTS_SHA256=6edbbd20735cf651b86d9a6dbe4263701e5c8b5eed406dc566cb591bd3bf994f",
+            "EXPECTED_DTS_SHA256=a860e9762b8b3cf7e357aacb66e3ff54b2ecce6f343c77373096e69a2b573d8b",
             builder,
         )
         self_report = (REPO_ROOT / "kernel/patches/0013-rg28xx-alpha11-dclk-self-report.patch").read_text()
@@ -898,7 +898,7 @@ class HardwareFixTests(unittest.TestCase):
         self.assertIn("0018-rg28xx-alpha11-option-c-fallback-tcon-div.patch", builder)
         self.assertNotIn("0017-rg28xx-alpha11-dclk48-timings.patch", builder)
         self.assertIn(
-            "EXPECTED_DTS_SHA256=6edbbd20735cf651b86d9a6dbe4263701e5c8b5eed406dc566cb591bd3bf994f",
+            "EXPECTED_DTS_SHA256=a860e9762b8b3cf7e357aacb66e3ff54b2ecce6f343c77373096e69a2b573d8b",
             builder,
         )
         # The boot animation is re-authored at the panel's real
@@ -1002,7 +1002,7 @@ class HardwareFixTests(unittest.TestCase):
         self.assertIn("0018-rg28xx-alpha11-option-c-fallback-tcon-div.patch", builder)
         self.assertIn("0021-rg28xx-alpha14-stock-timings.patch", builder)
         self.assertIn(
-            "EXPECTED_DTS_SHA256=6edbbd20735cf651b86d9a6dbe4263701e5c8b5eed406dc566cb591bd3bf994f",
+            "EXPECTED_DTS_SHA256=a860e9762b8b3cf7e357aacb66e3ff54b2ecce6f343c77373096e69a2b573d8b",
             builder,
         )
         timings = (REPO_ROOT / "kernel/patches/0021-rg28xx-alpha14-stock-timings.patch").read_text()
@@ -1014,7 +1014,7 @@ class HardwareFixTests(unittest.TestCase):
         # Nothing else in the timing contract moves: dclk stays
         # 24, the vertical set stays stock, clk_phase stays 0.
         for marker in ('"lcd_hbp": 0x42', '"lcd_ht": 0x25e',
-                       '"lcd_frm": 1', '"lcd_dclk_freq": 0x18',
+                       '"lcd_frm": 0', '"lcd_dclk_freq": 0x18',
                        '"lcd_hspw": 0x06', '"lcd_vbp": 0x1a',
                        '"lcd_vt": 0x2ae', '"lcd_vspw": 0x06',
                        '"lcd_hv_clk_phase": 0',
@@ -1026,6 +1026,65 @@ class HardwareFixTests(unittest.TestCase):
         self.assertIn("b8d6ebd8", doc)
         self.assertIn("lcd_hv_clk_phase", doc)
         self.assertIn("BOOT_COMPLETED", doc)
+
+    def test_alpha16_canonical_keylayout_and_frm_ab(self) -> None:
+        # Alpha.16 (see ALPHA16.md). Run #39 proved alpha.15's
+        # raw-name keylayout is never loaded: AOSP's
+        # InputDeviceIdentifier::getCanonicalName() replaces every
+        # character outside [0-9A-Za-z_-] with '_', so EventHub
+        # probes soc_03000000_gpio_keys.kl for the gamepad named
+        # "soc@03000000:gpio_keys" -- and fell back to Generic.kl
+        # again. The canonical-name file now ships beside the raw
+        # one, and both validators simulate the derivation.
+        self.assertEqual(
+            port.eventhub_canonical_name("soc@03000000:gpio_keys"),
+            "soc_03000000_gpio_keys",
+        )
+        # Canonicalisation edge cases, per isValidNameChar():
+        # digits/letters/'-'/'_' survive; '.', '@', ':', ' ' do not.
+        self.assertEqual(port.eventhub_canonical_name("a.b@c:d e-f_g"), "a_b_c_d_e-f_g")
+        self.assertEqual(port.eventhub_canonical_name("axp2202-pek"), "axp2202-pek")
+        keylayout_dir = REPO_ROOT / "devices/rg28xx/vendor/usr/keylayout"
+        canonical = keylayout_dir / "soc_03000000_gpio_keys.kl"
+        raw = keylayout_dir / "soc@03000000:gpio_keys.kl"
+        self.assertTrue(canonical.is_file())
+        self.assertTrue(raw.is_file())
+        canonical_maps = port.parse_keylayout_maps(canonical.read_text())
+        raw_maps = port.parse_keylayout_maps(raw.read_text())
+        self.assertEqual(canonical_maps, raw_maps)
+        self.assertEqual(canonical_maps[0][304], "BUTTON_A")
+        self.assertEqual(canonical_maps[1], {0x10: "HAT_X", 0x11: "HAT_Y"})
+        image_tool = (REPO_ROOT / "scripts/rg28xx_image.py").read_text()
+        verifier = (REPO_ROOT / "scripts/verify_rg28xx_image.py").read_text()
+        for tool in (image_tool, verifier):
+            self.assertIn("def eventhub_canonical_name", tool)
+            self.assertIn("soc_03000000_gpio_keys", tool)
+        # Display: the FRM audit found no panel FRM table exists
+        # (panel_extend_para has no FRM field; the TCON pattern
+        # table is a hard-coded constant in tcon0_frm(); the stock
+        # cfg_panel_info writes only the gamma/cmap tables, both
+        # byte-identical to ours). The one FRM variable left is
+        # the DTS enable, shipped as patch 0023 -- a
+        # single-variable A/B against run #39 (frm=1 duplicated
+        # the Android frame at half height; run #36's frm=0 did
+        # not). ht/hbp stay at the alpha.14 true-stock values.
+        builder = (REPO_ROOT / "scripts/build_rg28xx_kernel.sh").read_text()
+        self.assertIn("0023-rg28xx-alpha16-frm-bypass.patch", builder)
+        self.assertIn(
+            "EXPECTED_DTS_SHA256=a860e9762b8b3cf7e357aacb66e3ff54b2ecce6f343c77373096e69a2b573d8b",
+            builder,
+        )
+        self.assertIn('"lcd_frm": 0', builder)
+        self.assertIn('"lcd_ht": 0x25e', builder)
+        self.assertIn('"lcd_hbp": 0x42', builder)
+        frm_patch = (REPO_ROOT / "kernel/patches/0023-rg28xx-alpha16-frm-bypass.patch").read_text()
+        flat = frm_patch.replace("\t", "")
+        self.assertIn("-lcd_frm = <0x01>;", flat)
+        self.assertIn("+lcd_frm = <0x00>;", flat)
+        doc = (REPO_ROOT / "ALPHA16.md").read_text()
+        self.assertIn("BOOT_COMPLETED", doc)
+        self.assertIn("getCanonicalName", doc)
+        self.assertIn("a860e976", doc)
 
     def test_keymint_fix_script_disables_donor_service(self) -> None:
         script = (REPO_ROOT / "scripts/apply_keymint_fix.py").read_text()

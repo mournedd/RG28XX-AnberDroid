@@ -1,0 +1,39 @@
+# Anbernic RG28XX GPIO controller -- the keylayout Android loads.
+#
+# EventHub does NOT look up a keylayout under the evdev device name
+# verbatim. AOSP's InputDeviceIdentifier::getCanonicalName()
+# (frameworks/native libs/input/InputDevice.cpp, unchanged in
+# function through Android 11 / LineageOS 18.1) replaces every
+# character that is not [0-9A-Za-z_-] with '_', and
+# getInputDeviceConfigurationFilePathByName() then probes, in
+# order, /odm/usr/keylayout/<canonical>.kl,
+# /vendor/usr/keylayout/<canonical>.kl,
+# $ANDROID_ROOT/usr/keylayout/<canonical>.kl (access(R_OK)).
+# The gpio-keys-polled device is named "soc@03000000:gpio_keys",
+# whose canonical name is "soc_03000000_gpio_keys" ('@', ':' and
+# '.' all become '_'). Alpha.15 shipped the layout under the raw
+# name (soc@03000000:gpio_keys.kl); run #39 proved EventHub never
+# probed that filename and fell back to Generic.kl. This file is
+# the one that is ever loaded for the built-in gamepad (alpha.16;
+# see ALPHA16.md workstream A). The raw-name file is kept
+# alongside it with identical content.
+#
+# Linux codes come from the gpio_keys node in the RG28XX DTS:
+# face/shoulder buttons are EV_KEY BTN_* codes, the D-pad is
+# EV_ABS ABS_HAT0X (0x10) / ABS_HAT0Y (0x11).
+key 304 BUTTON_A
+key 305 BUTTON_B
+key 306 BUTTON_X
+key 307 BUTTON_Y
+key 308 BUTTON_L1
+key 309 BUTTON_R1
+key 314 BUTTON_L2
+key 315 BUTTON_R2
+key 311 BUTTON_START
+key 310 BUTTON_SELECT
+axis 0x10 HAT_X
+axis 0x11 HAT_Y
+
+key 312 HOME
+key 114 VOLUME_DOWN
+key 115 VOLUME_UP
