@@ -82,6 +82,42 @@ def sha256_file(path: Path, chunk_size: int = 16 * 1024 * 1024) -> str:
     return digest.hexdigest()
 
 
+def eventhub_canonical_name(device_name: str) -> str:
+    """Simulate AOSP's InputDeviceIdentifier::getCanonicalName().
+
+    EventHub (Android 11 / LineageOS 18.1, frameworks/native
+    libs/input/InputDevice.cpp) does not probe for a keylayout
+    under the evdev device name verbatim: the canonical name
+    replaces every character that is not [0-9A-Za-z_-] with '_',
+    and getInputDeviceConfigurationFilePathByName() then probes
+    /odm, /vendor and $ANDROID_ROOT (/system), in that order, for
+    usr/keylayout/<canonical>.kl with access(R_OK). For the
+    RG28XX gamepad ("soc@03000000:gpio_keys") the canonical name
+    is "soc_03000000_gpio_keys" -- '@', ':' and '.' all become
+    '_'. Alpha.15 shipped only the raw-name file; run #39 proved
+    EventHub never probed it (see ALPHA16.md).
+    """
+    return "".join(
+        ch
+        if (ch.isascii() and (ch.isdigit() or ch.isalpha() or ch in "-_"))
+        else "_"
+        for ch in device_name
+    )
+
+
+def parse_keylayout_maps(text: str) -> tuple[dict[int, str], dict[int, str]]:
+    """Parse the key/axis maps of an Android keylayout file."""
+    keys: dict[int, str] = {}
+    axes: dict[int, str] = {}
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) == 3 and fields[0] == "key":
+            keys[int(fields[1], 0)] = fields[2]
+        elif len(fields) == 3 and fields[0] == "axis":
+            axes[int(fields[1], 0)] = fields[2]
+    return keys, axes
+
+
 class BootImage:
     """Parser/rebuilder for Android boot image header versions 0 through 2."""
 
@@ -1610,33 +1646,31 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
     if found:
         raise PortError(f"RG28XX keylayout still declares analog controls: {', '.join(found)}")
 
-    # Alpha.15: Android's EventHub selects a keylayout by the input
-    # device's evdev name, which for the gpio-keys-polled platform
-    # device is "soc@03000000:gpio_keys" (run #38 logcat). The
-    # Anbernic_RG28XX_Controller.kl name never matches, so the
+    # Alpha.15/16: Android's EventHub selects a keylayout by the
+    # input device's evdev name, which for the gpio-keys-polled
+    # platform device is "soc@03000000:gpio_keys" (run #38 logcat).
+    # The Anbernic_RG28XX_Controller.kl name never matches, so the
     # gamepad fell back to the donor's legacy-layout Generic.kl
-    # (306=BUTTON_C, 310=BUTTON_L1, 312=BUTTON_L2, ...). The
-    # device-named file is the one Android actually loads; assert
-    # it exists and covers every code the DTS gpio_keys node emits
-    # (EV_KEY 0x130-0x13b less the unpopulated 0x139, volume
-    # 0x72/0x73, EV_ABS hat axes 0x10/0x11).
-    device_keylayout_path = (
-        repo_root
-        / "devices/rg28xx/vendor/usr/keylayout/soc@03000000:gpio_keys.kl"
-    )
-    if not device_keylayout_path.is_file():
+    # (306=BUTTON_C, 310=BUTTON_L1, 312=BUTTON_L2, ...). But the
+    # raw evdev name is not the probed filename either: AOSP's
+    # getCanonicalName() replaces every character outside
+    # [0-9A-Za-z_-] with '_', so EventHub probes
+    # "soc_03000000_gpio_keys.kl" in /odm, /vendor, /system order.
+    # Alpha.15 shipped only the raw-name file and run #39 proved
+    # it is never loaded (EventHub still logged Generic.kl).
+    # Alpha.16 ships BOTH files with identical maps and asserts
+    # them the way EventHub performs the lookup: simulate the
+    # derivation, then require the derived file to exist and to
+    # cover every code the DTS gpio_keys node emits (EV_KEY
+    # 0x130-0x13b less the unpopulated 0x139, volume 0x72/0x73,
+    # EV_ABS hat axes 0x10/0x11). See ALPHA16.md workstream A.
+    gamepad_device_name = "soc@03000000:gpio_keys"
+    canonical_keylayout_name = eventhub_canonical_name(gamepad_device_name)
+    if canonical_keylayout_name != "soc_03000000_gpio_keys":
         raise PortError(
-            "device-named keylayout soc@03000000:gpio_keys.kl is missing; "
-            "Android would fall back to Generic.kl for the gamepad"
+            "EventHub canonical-name simulation drifted: "
+            f"{gamepad_device_name!r} -> {canonical_keylayout_name!r}"
         )
-    device_keys: dict[int, str] = {}
-    device_axes: dict[int, str] = {}
-    for line in device_keylayout_path.read_text(encoding="utf-8").splitlines():
-        fields = line.split()
-        if len(fields) == 3 and fields[0] == "key":
-            device_keys[int(fields[1], 0)] = fields[2]
-        elif len(fields) == 3 and fields[0] == "axis":
-            device_axes[int(fields[1], 0)] = fields[2]
     expected_keys = {
         304: "BUTTON_A",
         305: "BUTTON_B",
@@ -1652,14 +1686,28 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
         114: "VOLUME_DOWN",
         115: "VOLUME_UP",
     }
-    if device_keys != expected_keys:
-        raise PortError(
-            f"device-named keylayout key map drifted from the DTS gpio_keys codes: {device_keys}"
+    expected_axes = {0x10: "HAT_X", 0x11: "HAT_Y"}
+    keylayout_dir = repo_root / "devices/rg28xx/vendor/usr/keylayout"
+    for filename in (gamepad_device_name + ".kl", canonical_keylayout_name + ".kl"):
+        keylayout_path = keylayout_dir / filename
+        if not keylayout_path.is_file():
+            raise PortError(
+                f"gamepad keylayout {filename} is missing; "
+                "Android would fall back to Generic.kl for the gamepad"
+            )
+        device_keys, device_axes = parse_keylayout_maps(
+            keylayout_path.read_text(encoding="utf-8")
         )
-    if device_axes != {0x10: "HAT_X", 0x11: "HAT_Y"}:
-        raise PortError(
-            f"device-named keylayout hat axes drifted from the DTS: {device_axes}"
-        )
+        if device_keys != expected_keys:
+            raise PortError(
+                f"gamepad keylayout {filename} key map drifted from the "
+                f"DTS gpio_keys codes: {device_keys}"
+            )
+        if device_axes != expected_axes:
+            raise PortError(
+                f"gamepad keylayout {filename} hat axes drifted from "
+                f"the DTS: {device_axes}"
+            )
 
     # Alpha.15: the vsync timestamp arm/fallback patch must be in
     # the tree and wired into the kernel build (see ALPHA15.md).
@@ -1673,6 +1721,16 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
     )
     if "0022-rg28xx-alpha15-vsync-timestamp-arm.patch" not in kernel_build:
         raise PortError("kernel build does not apply the alpha.15 vsync patch 0022")
+
+    # Alpha.16: the lcd_frm A/B patch must be in the tree and
+    # wired into the kernel build (see ALPHA16.md workstream B).
+    frm_patch = (
+        repo_root / "kernel/patches/0023-rg28xx-alpha16-frm-bypass.patch"
+    )
+    if not frm_patch.is_file():
+        raise PortError("alpha.16 frm bypass patch 0023 is missing")
+    if "0023-rg28xx-alpha16-frm-bypass.patch" not in kernel_build:
+        raise PortError("kernel build does not apply the alpha.16 frm patch 0023")
 
     retroarch = required[2].read_text(encoding="utf-8")
     if 'input_device = "soc@03000000:gpio_keys"' not in retroarch:
@@ -1908,6 +1966,25 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
     if missing_alpha14:
         raise PortError(
             f"ALPHA14.md is missing required content: {', '.join(missing_alpha14)}"
+        )
+
+    # Alpha.16: the forensic document must stay with the changes
+    # it justifies (the EventHub canonical-name keylayout fix --
+    # getCanonicalName() maps the gamepad to
+    # soc_03000000_gpio_keys -- and the lcd_frm single-variable
+    # A/B via patch 0023, chain hash a860e976...).
+    alpha16_doc = (repo_root / "ALPHA16.md").read_text(encoding="utf-8")
+    alpha16_markers = (
+        "BOOT_COMPLETED",
+        "soc_03000000_gpio_keys",
+        "getCanonicalName",
+        "a860e976",
+        "lcd_frm",
+    )
+    missing_alpha16 = [marker for marker in alpha16_markers if marker not in alpha16_doc]
+    if missing_alpha16:
+        raise PortError(
+            f"ALPHA16.md is missing required content: {', '.join(missing_alpha16)}"
         )
     return {"status": "PASS", "target": "Anbernic RG28XX", "files_checked": len(required)}
 

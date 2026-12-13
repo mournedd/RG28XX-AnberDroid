@@ -35,6 +35,23 @@ from rg28xx_image import (
 )
 
 
+def eventhub_canonical_name(device_name: str) -> str:
+    """Simulate AOSP's InputDeviceIdentifier::getCanonicalName().
+
+    Duplicated from scripts/rg28xx_image.py (the two tools are
+    standalone). EventHub probes usr/keylayout/<canonical>.kl in
+    /odm, /vendor, /system order, where the canonical name
+    replaces every character outside [0-9A-Za-z_-] with '_'. For
+    "soc@03000000:gpio_keys" that is "soc_03000000_gpio_keys".
+    """
+    return "".join(
+        ch
+        if (ch.isascii() and (ch.isdigit() or ch.isalpha() or ch in "-_"))
+        else "_"
+        for ch in device_name
+    )
+
+
 def mounted_read(root: Path, relative: str) -> bytes:
     result = subprocess.run(
         ["debugfs", "-R", f"cat {relative}", str(root)],
@@ -199,22 +216,25 @@ def verify_image(
     if any(line.startswith("ro.sf.hwrotation=") for line in properties.splitlines()):
         raise PortError("finished vendor properties still carry inert ro.sf.hwrotation")
 
-    # Alpha.15: the gamepad keylayout Android actually loads must
-    # be in the finished vendor image. EventHub selects by evdev
-    # device name ("soc@03000000:gpio_keys"); without this exact
-    # file the gamepad falls back to the donor's legacy-layout
-    # Generic.kl and most buttons land on wrong Android keycodes.
-    keylayout_text = mounted_read(
-        partitions["appfs"], "/usr/keylayout/soc@03000000:gpio_keys.kl"
-    ).decode()
-    image_keys: dict[int, str] = {}
-    image_axes: dict[int, str] = {}
-    for line in keylayout_text.splitlines():
-        fields = line.split()
-        if len(fields) == 3 and fields[0] == "key":
-            image_keys[int(fields[1], 0)] = fields[2]
-        elif len(fields) == 3 and fields[0] == "axis":
-            image_axes[int(fields[1], 0)] = fields[2]
+    # Alpha.15/16: the gamepad keylayout Android actually loads
+    # must be in the finished vendor image. EventHub selects by
+    # evdev device name ("soc@03000000:gpio_keys") AFTER AOSP's
+    # getCanonicalName() replaces every character outside
+    # [0-9A-Za-z_-] with '_', so the probed file is
+    # "soc_03000000_gpio_keys.kl" -- alpha.15 shipped only the
+    # raw-name file and run #39 proved EventHub never probed it,
+    # falling back to the donor's legacy-layout Generic.kl.
+    # Assert the finished image the way EventHub performs the
+    # lookup: simulate the derivation, then require the derived
+    # file (and the raw-name copy kept beside it) to carry the
+    # exact DTS maps. See ALPHA16.md workstream A.
+    gamepad_device_name = "soc@03000000:gpio_keys"
+    canonical_keylayout_name = eventhub_canonical_name(gamepad_device_name)
+    if canonical_keylayout_name != "soc_03000000_gpio_keys":
+        raise PortError(
+            "EventHub canonical-name simulation drifted: "
+            f"{gamepad_device_name!r} -> {canonical_keylayout_name!r}"
+        )
     expected_image_keys = {
         304: "BUTTON_A",
         305: "BUTTON_B",
@@ -230,14 +250,28 @@ def verify_image(
         114: "VOLUME_DOWN",
         115: "VOLUME_UP",
     }
-    if image_keys != expected_image_keys:
-        raise PortError(
-            f"finished vendor image gamepad keylayout is missing or drifted: {image_keys}"
-        )
-    if image_axes != {0x10: "HAT_X", 0x11: "HAT_Y"}:
-        raise PortError(
-            f"finished vendor image gamepad hat axes are missing or drifted: {image_axes}"
-        )
+    for filename in (canonical_keylayout_name + ".kl", gamepad_device_name + ".kl"):
+        keylayout_text = mounted_read(
+            partitions["appfs"], f"/usr/keylayout/{filename}"
+        ).decode()
+        image_keys: dict[int, str] = {}
+        image_axes: dict[int, str] = {}
+        for line in keylayout_text.splitlines():
+            fields = line.split()
+            if len(fields) == 3 and fields[0] == "key":
+                image_keys[int(fields[1], 0)] = fields[2]
+            elif len(fields) == 3 and fields[0] == "axis":
+                image_axes[int(fields[1], 0)] = fields[2]
+        if image_keys != expected_image_keys:
+            raise PortError(
+                f"finished vendor image gamepad keylayout {filename} is "
+                f"missing or drifted: {image_keys}"
+            )
+        if image_axes != {0x10: "HAT_X", 0x11: "HAT_Y"}:
+            raise PortError(
+                f"finished vendor image gamepad hat axes in {filename} "
+                f"are missing or drifted: {image_axes}"
+            )
 
     # Alpha.12: the org.lineageos.profiles feature must stay
     # undeclared in the finished system. If the donor's

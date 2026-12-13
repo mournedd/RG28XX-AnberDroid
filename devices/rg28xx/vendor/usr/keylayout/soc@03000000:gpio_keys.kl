@@ -1,15 +1,20 @@
 # Anbernic RG28XX GPIO controller -- device-name keylayout.
 #
 # Android's EventHub looks up a keylayout by the input device's
-# evdev name (spaces become underscores; every other character is
-# used verbatim). The gpio-keys-polled platform device is named
-# "soc@03000000:gpio_keys" (see the run #38 logcat: "New device:
-# ... name='soc@03000000:gpio_keys'"), so this exact filename is
-# the one that is ever loaded for the built-in gamepad. The older
+# evdev name AFTER canonicalising it: AOSP's
+# InputDeviceIdentifier::getCanonicalName() replaces every
+# character outside [0-9A-Za-z_-] with '_', so for the
+# gpio-keys-polled platform device named "soc@03000000:gpio_keys"
+# (see the run #38 logcat: "New device: ... name=
+# 'soc@03000000:gpio_keys'") the file EventHub actually probes is
+# "soc_03000000_gpio_keys.kl" -- NOT this raw-name file. Alpha.15
+# shipped this file alone and run #39 proved it is never loaded
+# (EventHub fell back to the legacy-layout Generic.kl); alpha.16
+# ships the canonical-name file alongside it with identical
+# content (see ALPHA16.md workstream A). This raw-name copy is
+# kept for non-EventHub consumers. The older
 # Anbernic_RG28XX_Controller.kl / ANBERNIC-keys.kl files are kept
-# for RetroArch and compatibility naming, but Android itself fell
-# back to the legacy-layout Generic.kl until this file existed
-# (alpha.15; see ALPHA15.md workstream B).
+# for RetroArch and compatibility naming.
 #
 # Linux codes come from the gpio_keys node in the RG28XX DTS:
 # face/shoulder buttons are EV_KEY BTN_* codes, the D-pad is
