@@ -115,6 +115,26 @@ patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0012-rg28xx
 patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0013-rg28xx-alpha11-dclk-self-report.patch"
 patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0016-rg28xx-alpha11-revert-lcd-div.patch"
 patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0018-rg28xx-alpha11-option-c-fallback-tcon-div.patch"
+# Alpha.18: patch 0025 attacks the Android-stage half-height frame
+# duplication at its only remaining in-tree mechanism (see
+# ALPHA18.md): the DE RTMX stereo/3D split in de_rtmx_chn_layer_apply,
+# which halves a layer's crop in place whenever info.fb.flags != 0
+# (and synthesises a second, half-height-offset layer when
+# info.b_trd_out is set). Timings, panel init, frm and SF geometry
+# are all hardware-proven or A/B-exonerated by runs #36-#40; what is
+# left is the donor HWC's DISP_LAYER_SET_CONFIG2 requests and how
+# this kernel parses them, with the disp_layer_config2 ABI drift
+# fingerprinted by the one DISP_LAYER_GET_CONFIG2 copy_from_user
+# failure in every boot report. 0025 (a) dumps the parsed fields of
+# the first 30 SET_CONFIG2 commits to the boot report, (b) sanitises
+# fb.flags/b_trd_out to the 2D values at the manager boundary for
+# layers bound to the LCD output, logging every change it makes,
+# (c) warns (bounded) if the RTMX 3D branch is still entered on the
+# LCD TCON, and (d) makes the GET_CONFIG2 failure log the kernel
+# element size vs the user-accessible byte count, so the drift is
+# measured rather than merely failed on. No timing, DTS or panel
+# change: this patch is orthogonal to the porch contract.
+patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0025-rg28xx-alpha18-rtmx-3d-sanitise.patch"
 # Alpha.13's patch 0019 (tcon_div 12 -> 13) is intentionally NOT
 # applied: it existed only to serve alpha.13's mainline timing set
 # (DTS patch 0020), which run #37 REJECTED on hardware (see
