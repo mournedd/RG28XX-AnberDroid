@@ -473,6 +473,14 @@ class CHelperTests(unittest.TestCase):
     def test_minios_locks_in_on_boot_completed(self) -> None:
         if not shutil.which("unshare"):
             self.skipTest("unshare not available to isolate mounts")
+        probe = subprocess.run(
+            ["unshare", "-rm", "true"], capture_output=True, text=True
+        )
+        if probe.returncode != 0:
+            # The Mini-OS mounts filesystems; without a user+mount
+            # namespace it must not run on the host (CI sandboxes
+            # commonly forbid unshare even where it exists).
+            self.skipTest(f"unshare -rm not permitted here: {probe.stderr.strip()}")
         profile = json.loads(PROFILE_PATH.read_text())
         safe, trial = ab.profile_variants(profile)
         root = Path(self.tmp) / "minios"
