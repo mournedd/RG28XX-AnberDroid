@@ -1,0 +1,49 @@
+--- a/drivers/video/fbdev/sunxi/disp2/disp/dev_fb.c
++++ b/drivers/video/fbdev/sunxi/disp2/disp/dev_fb.c
+@@ -944,6 +944,22 @@
+ 		period = dispdev->timings.frame_period;
+ 	}
+ 
++	/* Alpha.15: the DE only records vsync timestamps while the
++	 * vsync event is armed (gdisp.screen[].vsync_event_en, set via
++	 * DISP_VSYNC_EVENT_EN). The framebuffer uevent path arms it for
++	 * /dev/fb0 consumers, but the Android HWC never sends that
++	 * ioctl -- it only polls DISP_GET_VSYNC_TIMESTAMP. On the
++	 * alpha.14 image no sample was therefore ever recorded and
++	 * every HWC poll failed (logcat: "getDisplayVsyncTimestamp:
++	 * get display vsync timestamp failed, ret=-1" every ~3.1 s for
++	 * the whole session). Arm the event here, at the consumer that
++	 * actually exists. The read of vsync_latest_valid is racy by
++	 * design: the enable is an idempotent bool store, so arming
++	 * twice is harmless.
++	 */
++	if (!g_fbi.vsync_latest_valid[disp])
++		bsp_disp_vsync_event_enable(disp, true);
++
+ 	/* Alpha.7: consume one entry from the real vsync ring buffer per
+ 	 * call, waiting briefly for the next display IRQ if the buffer is
+ 	 * empty. Patch 0003 returned a non-consuming snapshot of the latest
+@@ -978,6 +994,23 @@
+ 		msleep(1);
+ 		waited_ms++;
+ 	}
++	if (!have_sample) {
++		/* Alpha.15: fall back to the latest recorded IRQ sample
++		 * (the snapshot patch 0003's producer keeps current)
++		 * rather than failing the HWC poll outright. The
++		 * snapshot is at most a few frames older than the ring
++		 * head, which is well inside what the HWC's vsync
++		 * model tolerates; -ENODATA is reserved for "no vsync
++		 * has ever been recorded on this display".
++		 */
++		spin_lock_irqsave(&g_fbi.slock[disp], flags);
++		if (g_fbi.vsync_latest_valid[disp]) {
++			time = g_fbi.vsync_latest_timestamp[disp];
++			cur_line = g_fbi.vsync_latest_cur_line[disp];
++			have_sample = true;
++		}
++		spin_unlock_irqrestore(&g_fbi.slock[disp], flags);
++	}
+ 	if (!have_sample)
+ 		return -ENODATA;
+ 

@@ -199,6 +199,46 @@ def verify_image(
     if any(line.startswith("ro.sf.hwrotation=") for line in properties.splitlines()):
         raise PortError("finished vendor properties still carry inert ro.sf.hwrotation")
 
+    # Alpha.15: the gamepad keylayout Android actually loads must
+    # be in the finished vendor image. EventHub selects by evdev
+    # device name ("soc@03000000:gpio_keys"); without this exact
+    # file the gamepad falls back to the donor's legacy-layout
+    # Generic.kl and most buttons land on wrong Android keycodes.
+    keylayout_text = mounted_read(
+        partitions["appfs"], "/usr/keylayout/soc@03000000:gpio_keys.kl"
+    ).decode()
+    image_keys: dict[int, str] = {}
+    image_axes: dict[int, str] = {}
+    for line in keylayout_text.splitlines():
+        fields = line.split()
+        if len(fields) == 3 and fields[0] == "key":
+            image_keys[int(fields[1], 0)] = fields[2]
+        elif len(fields) == 3 and fields[0] == "axis":
+            image_axes[int(fields[1], 0)] = fields[2]
+    expected_image_keys = {
+        304: "BUTTON_A",
+        305: "BUTTON_B",
+        306: "BUTTON_X",
+        307: "BUTTON_Y",
+        308: "BUTTON_L1",
+        309: "BUTTON_R1",
+        310: "BUTTON_SELECT",
+        311: "BUTTON_START",
+        312: "HOME",
+        314: "BUTTON_L2",
+        315: "BUTTON_R2",
+        114: "VOLUME_DOWN",
+        115: "VOLUME_UP",
+    }
+    if image_keys != expected_image_keys:
+        raise PortError(
+            f"finished vendor image gamepad keylayout is missing or drifted: {image_keys}"
+        )
+    if image_axes != {0x10: "HAT_X", 0x11: "HAT_Y"}:
+        raise PortError(
+            f"finished vendor image gamepad hat axes are missing or drifted: {image_axes}"
+        )
+
     # Alpha.12: the org.lineageos.profiles feature must stay
     # undeclared in the finished system. If the donor's
     # org.lineageos.profiles.xml survives, LineageSystemServer

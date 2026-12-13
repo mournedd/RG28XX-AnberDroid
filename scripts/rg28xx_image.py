@@ -1610,8 +1610,72 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
     if found:
         raise PortError(f"RG28XX keylayout still declares analog controls: {', '.join(found)}")
 
+    # Alpha.15: Android's EventHub selects a keylayout by the input
+    # device's evdev name, which for the gpio-keys-polled platform
+    # device is "soc@03000000:gpio_keys" (run #38 logcat). The
+    # Anbernic_RG28XX_Controller.kl name never matches, so the
+    # gamepad fell back to the donor's legacy-layout Generic.kl
+    # (306=BUTTON_C, 310=BUTTON_L1, 312=BUTTON_L2, ...). The
+    # device-named file is the one Android actually loads; assert
+    # it exists and covers every code the DTS gpio_keys node emits
+    # (EV_KEY 0x130-0x13b less the unpopulated 0x139, volume
+    # 0x72/0x73, EV_ABS hat axes 0x10/0x11).
+    device_keylayout_path = (
+        repo_root
+        / "devices/rg28xx/vendor/usr/keylayout/soc@03000000:gpio_keys.kl"
+    )
+    if not device_keylayout_path.is_file():
+        raise PortError(
+            "device-named keylayout soc@03000000:gpio_keys.kl is missing; "
+            "Android would fall back to Generic.kl for the gamepad"
+        )
+    device_keys: dict[int, str] = {}
+    device_axes: dict[int, str] = {}
+    for line in device_keylayout_path.read_text(encoding="utf-8").splitlines():
+        fields = line.split()
+        if len(fields) == 3 and fields[0] == "key":
+            device_keys[int(fields[1], 0)] = fields[2]
+        elif len(fields) == 3 and fields[0] == "axis":
+            device_axes[int(fields[1], 0)] = fields[2]
+    expected_keys = {
+        304: "BUTTON_A",
+        305: "BUTTON_B",
+        306: "BUTTON_X",
+        307: "BUTTON_Y",
+        308: "BUTTON_L1",
+        309: "BUTTON_R1",
+        310: "BUTTON_SELECT",
+        311: "BUTTON_START",
+        312: "HOME",
+        314: "BUTTON_L2",
+        315: "BUTTON_R2",
+        114: "VOLUME_DOWN",
+        115: "VOLUME_UP",
+    }
+    if device_keys != expected_keys:
+        raise PortError(
+            f"device-named keylayout key map drifted from the DTS gpio_keys codes: {device_keys}"
+        )
+    if device_axes != {0x10: "HAT_X", 0x11: "HAT_Y"}:
+        raise PortError(
+            f"device-named keylayout hat axes drifted from the DTS: {device_axes}"
+        )
+
+    # Alpha.15: the vsync timestamp arm/fallback patch must be in
+    # the tree and wired into the kernel build (see ALPHA15.md).
+    vsync_patch = (
+        repo_root / "kernel/patches/0022-rg28xx-alpha15-vsync-timestamp-arm.patch"
+    )
+    if not vsync_patch.is_file():
+        raise PortError("alpha.15 vsync timestamp patch 0022 is missing")
+    kernel_build = (repo_root / "scripts/build_rg28xx_kernel.sh").read_text(
+        encoding="utf-8"
+    )
+    if "0022-rg28xx-alpha15-vsync-timestamp-arm.patch" not in kernel_build:
+        raise PortError("kernel build does not apply the alpha.15 vsync patch 0022")
+
     retroarch = required[2].read_text(encoding="utf-8")
-    if 'input_device = "Anbernic RG28XX Controller"' not in retroarch:
+    if 'input_device = "soc@03000000:gpio_keys"' not in retroarch:
         raise PortError("RetroArch autoconfig does not target the RG28XX input device")
     if any(token in retroarch for token in ("input_l3_btn", "input_r3_btn", "_axis")):
         raise PortError("RetroArch autoconfig still declares RG34XX SP analog controls")
