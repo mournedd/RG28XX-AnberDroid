@@ -1229,7 +1229,7 @@ def prepare_board(
         kernel = stock["kernel"]
         battery = stock["battery"]
         if bootlogo_path is None:
-            raise PortError("the stock-image path requires validated 640x480 boot artwork")
+            raise PortError("the stock-image path requires validated 480x640 boot artwork")
         selected_bootlogo = bootlogo_path
         kernel_source = "rg28xx-stock-baseos"
         donor_kind = "matched-rg28xx-stock-image"
@@ -1299,9 +1299,16 @@ def prepare_board(
             }
         )
 
-    bootlogo_source = validate_bmp(selected_bootlogo, 640, 480, 32)
-    bootlogo = rotate_bmp_180(bootlogo_source)
-    donor_hashes["bootlogo_source"] = sha256_bytes(bootlogo_source)
+    # Alpha.13: the bootlogo asset is now authored in the vendor
+    # convention for this device (BaseOS devices.json: RG28XX
+    # bootlogo_width=480, bootlogo_height=640, panel pre-turned):
+    # a 480x640, 24-bit, uncompressed BMP holding exactly the
+    # pixels the portrait panel scans out. It is installed as-is;
+    # the previous 640x480 32-bit BI_BITFIELDS file plus the
+    # install-time 180-degree rotation produced the doubled logo
+    # seen in the run #36 video (see ALPHA13.md).
+    bootlogo = validate_bmp(selected_bootlogo, 480, 640, 24)
+    donor_hashes["bootlogo_source"] = sha256_bytes(bootlogo)
     donor_hashes["bootlogo_installed"] = sha256_bytes(bootlogo)
 
     with image_path.open("r+b") as image:
@@ -1364,7 +1371,10 @@ def prepare_board(
         "donor_hashes": donor_hashes,
         "recognized_reference_hashes": recognized,
         "bootlogo_source": selected_bootlogo.name,
-        "bootlogo_rotation_degrees": 180,
+        # Alpha.13: the bootlogo asset is pre-turned at authoring
+        # time (vendor convention), so no install-time rotation.
+        # It was 180 through alpha.12.
+        "bootlogo_rotation_degrees": 0,
         # Alpha.12: stock battery artwork is installed unrotated
         # (see stock_donor); it was 180 in alpha.11 and earlier.
         "battery_rotation_degrees": 0,
@@ -1662,7 +1672,7 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
     for forbidden in ("runRoot", "topjohnwu", "MAGISK", "ROOT"):
         if forbidden in launcher_source:
             raise PortError(f"RG28XX Home still contains removed root UI: {forbidden}")
-    validate_bmp(required[8], 640, 480, 32)
+    validate_bmp(required[8], 480, 640, 24)
 
     performance = required[9].read_text(encoding="utf-8")
     performance_markers = (
@@ -1793,6 +1803,23 @@ def validate_tree(repo_root: Path) -> dict[str, object]:
     if missing_alpha10:
         raise PortError(
             f"ALPHA10.md is missing required content: {', '.join(missing_alpha10)}"
+        )
+
+    # Alpha.13: the forensic document must stay with the changes it
+    # justifies (mainline timing set via patches 0019/0020, the
+    # vendor-format 480x640 bootlogo, and the run #36 milestone).
+    alpha13_doc = (repo_root / "ALPHA13.md").read_text(encoding="utf-8")
+    alpha13_markers = (
+        "BOOT_COMPLETED",
+        "rg28xx_mode",
+        "tcon_div(13)",
+        "dclk(22153846)",
+        "480x640",
+    )
+    missing_alpha13 = [marker for marker in alpha13_markers if marker not in alpha13_doc]
+    if missing_alpha13:
+        raise PortError(
+            f"ALPHA13.md is missing required content: {', '.join(missing_alpha13)}"
         )
     return {"status": "PASS", "target": "Anbernic RG28XX", "files_checked": len(required)}
 

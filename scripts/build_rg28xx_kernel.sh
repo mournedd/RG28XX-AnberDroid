@@ -16,7 +16,7 @@ DTS_SOURCE="$(realpath "$3")"
 OUTPUT_DIR="$(realpath -m "$4")"
 EXPECTED_COMMIT=0cd0547ea405b84b5b60fbc92978ac1bc2b68055
 EXPECTED_DTS_SOURCE_SHA256=0f40677ff8a4440af8e105b2be433b1aec0e04258cbc0c53c4f05f7c458698dd
-EXPECTED_DTS_SHA256=b8d6ebd8e769dcd549185ae1dd9df7f6b282f20443896cb2dc2177d151d0bd93
+EXPECTED_DTS_SHA256=7b92fe811ecd9a86dd9b5adb61df14499c499c0099b5f1a8556627a0acb3c99b
 
 [ -d "$KERNEL_SOURCE/.git" ] || { echo "ERROR: kernel source is not a Git checkout" >&2; exit 2; }
 [ -x "${TOOLCHAIN_PREFIX}gcc" ] || { echo "ERROR: cross compiler not found: ${TOOLCHAIN_PREFIX}gcc" >&2; exit 2; }
@@ -114,6 +114,17 @@ patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0012-rg28xx
 patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0013-rg28xx-alpha11-dclk-self-report.patch"
 patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0016-rg28xx-alpha11-revert-lcd-div.patch"
 patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0018-rg28xx-alpha11-option-c-fallback-tcon-div.patch"
+# Alpha.13: patch 0019 moves the clk_tbl HV row's tcon_div 12 -> 13
+# to serve the mainline ST7701 timing set adopted by DTS patch 0020
+# (see ALPHA13.md). The request math stays honest: lcd_dclk_freq=22
+# x tcon_div 13 = 286, which the PLL table rounds to its 288 MHz
+# floor, so the real pixel clock is 288/13 = 22.154 MHz -- the
+# closest this clock tree can get to mainline's 22.325 MHz for this
+# panel (div 12 would give 24.0 MHz, 7.5% high). The 0013
+# self-report will print tcon_clk(288000000) / tcon_div(13) =
+# dclk(22153846), target(22000000); that 0.7% quantisation gap is
+# expected and documented in ALPHA13.md.
+patch -d "$KERNEL_SOURCE" -p1 --forward < "$REPO_ROOT/kernel/patches/0019-rg28xx-alpha13-tcon-div-13.patch"
 # Alpha.7: patch 0002 (lcd_hbp 66 / lcd_ht 606 / lcd_frm 1) is intentionally
 # NOT applied. Those values are not the stock RG28XX timings: the pinned
 # Knulli/stock DTS ships lcd_hbp=56, lcd_ht=586, lcd_frm=0 (24 MHz dclk,
@@ -171,9 +182,14 @@ patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0015-rg28xx-alpha11-c
 # fix (lcd_dclk_freq 24 -> 48 and lcd_ht 586 -> 1172). Alpha.12
 # supersedes Option A with Option C (patch 0018, tcon_div 6->12;
 # see ALPHA12.md), which restores the stock totals, so 0017 is no
-# longer applied and the DTS keeps lcd_dclk_freq=24 / lcd_ht=586.
-# The patched-DTS hash above covers 0004 + 0010 + 0011 + 0014 +
-# 0015 (no 0017).
+# longer applied. Alpha.13 supersedes the stock totals with the
+# mainline panel-sitronix-st7701 RG28XX mode (see ALPHA13.md):
+# patch 0020 sets lcd_dclk_freq=22, lcd_ht=544, lcd_hbp=24,
+# lcd_hspw=4, lcd_vt=698, lcd_vbp=56, lcd_vspw=40 (BSP porch fields
+# include the sync width, per disp_al_tcon.c). The patched-DTS
+# hash above covers 0004 + 0010 + 0011 + 0014 + 0015 + 0020
+# (no 0017).
+patch --forward "$DTS_SOURCE" < "$REPO_ROOT/kernel/patches/0020-rg28xx-alpha13-mainline-timings.patch"
 printf '%s  %s\n' "$EXPECTED_DTS_SHA256" "$DTS_SOURCE" | sha256sum --check --strict
 
 export ARCH=arm64
@@ -295,24 +311,28 @@ import sys
 
 text = Path(sys.argv[1]).read_text()
 expected = {
-    # Display contract: the stock RG28XX panel fields, in full.
-    # Alpha.12 (Option C, see ALPHA12.md) restored the stock
-    # lcd_dclk_freq=24 / lcd_ht=586 after alpha.11's Option A
-    # detour (48 / 1172): the true 24 MHz pixel clock now comes
-    # from the TCON divider (patch 0018, tcon_div 6->12) instead of
-    # a compensated line total. Asserting every field means a
-    # silent timing/polarity drift can no longer pass the build.
-    "lcd_hbp": 0x38,
-    "lcd_ht": 0x24a,
+    # Display contract: alpha.13 adopts the mainline
+    # panel-sitronix-st7701 RG28XX mode wholesale, expressed in
+    # BSP fields (see ALPHA13.md): dclk 22 MHz (real 22.154 MHz
+    # via patch 0019's tcon_div 13), ht 544, hbp 24 (= sync 4 +
+    # back porch 20), hspw 4, vt 698, vbp 56 (= sync 40 + back
+    # porch 16), vspw 40. frm/clk_phase/sync_polarity stay at the
+    # stock 0 (mainline's negative-polarity flags equal BSP
+    # polarity 0; clk_phase 0 is the documented next single-
+    # variable test if the picture is still soft). Asserting
+    # every field means a silent timing/polarity drift can no
+    # longer pass the build.
+    "lcd_hbp": 0x18,
+    "lcd_ht": 0x220,
     "lcd_frm": 0,
-    "lcd_dclk_freq": 0x18,
+    "lcd_dclk_freq": 0x16,
     "lcd_x": 0x1e0,
     "lcd_y": 0x280,
     "lcd_hv_if": 0,
-    "lcd_hspw": 0x06,
-    "lcd_vbp": 0x1a,
-    "lcd_vt": 0x2ae,
-    "lcd_vspw": 0x06,
+    "lcd_hspw": 0x04,
+    "lcd_vbp": 0x38,
+    "lcd_vt": 0x2ba,
+    "lcd_vspw": 0x28,
     "lcd_hv_clk_phase": 0,
     "lcd_hv_sync_polarity": 0,
     "lcd_gamma_en": 0,
