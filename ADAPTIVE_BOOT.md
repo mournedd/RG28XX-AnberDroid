@@ -1,5 +1,14 @@
 # Adaptive Boot for RG28XX-AnberDroid (opt-in build variant)
 
+> **CLOSED — hardware-tested 14 Dec 2026, abandoned by owner decision.**
+> Run #43 (Actions 49125162128, compact 2048, adaptive on) was flashed
+> and tested on real RG28XX hardware. The device showed the RG28XX
+> boot logo and hung there. It never handed off to Android. The
+> Mini-OS never exec'd `/init.android`. No debugging, no arming, no
+> Stage 2. The `adaptive_boot` flag stays OFF permanently. Every
+> build is a plain build. This document stays as the record of the
+> experiment. The wiring code (PR #16) stays dormant and inert.
+
 Adaptive Boot is the integration of the standalone
 [H700-Adaptive-Boot](https://github.com/mournedd/H700-Adaptive-Boot)
 project into this repo. It gives a build a headless Mini-OS first
